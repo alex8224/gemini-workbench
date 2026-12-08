@@ -48,12 +48,14 @@
     @media(prefers-contrast:more){.pill{background:Canvas;color:CanvasText;border-color:CanvasText;box-shadow:none}button:focus-visible{outline-color:CanvasText}}
   `;
   const NAV_CSS = `
-    :host{display:block;min-width:0;width:100%;color:inherit;font:500 14px system-ui;container-type:inline-size}
-    a{display:flex;align-items:center;gap:12px;height:32px;min-height:32px;padding:0 12px;margin:0;
+    :host{display:block;min-width:0;width:100%;color:inherit;font:400 13px/17px system-ui,-apple-system,"Segoe UI",sans-serif;container-type:inline-size}
+    a{display:flex;align-items:center;gap:12px;height:32px;min-height:32px;padding:0 8px;margin:0;
       border-radius:24px;box-sizing:border-box;color:inherit;text-decoration:none;white-space:nowrap}
     a:hover{background:light-dark(rgba(15,23,42,.055),rgba(255,255,255,.07))}
     a:focus-visible{outline:2px solid light-dark(#1a73e8,#8ab4f8);outline-offset:-2px}
-    .icon{font-size:22px;font-weight:400;min-width:20px;text-align:center}
+    .icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;font-size:18px;font-weight:400;line-height:20px}
+    .icon svg{display:block;width:18px;height:18px}
+    .label{font-size:13px;font-weight:400;line-height:17px}
     @container(max-width:80px){.label{display:none}a{justify-content:center;padding:0}}
     @media(prefers-contrast:more){a:focus-visible{outline-color:CanvasText}}
   `;
@@ -488,7 +490,15 @@
     create('style', root, NAV_CSS);
     navLink = create('a', root); navLink.setAttribute('aria-label', 'New task');
     navLink.title = '直接打开新的 Task，不发送消息；需要账号具有 Task 权限';
-    const icon = create('span', navLink, '+'); icon.className = 'icon'; icon.setAttribute('aria-hidden', 'true');
+    const icon = create('span', navLink); icon.className = 'icon'; icon.setAttribute('aria-hidden', 'true');
+    if (typeof document.createElementNS === 'function') {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 20 20'); svg.setAttribute('fill', 'none'); svg.setAttribute('aria-hidden', 'true');
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', 'M10 4.25v11.5M4.25 10h11.5'); p.setAttribute('stroke', 'currentColor');
+      p.setAttribute('stroke-width', '1.6'); p.setAttribute('stroke-linecap', 'round');
+      svg.append(p); icon.append(svg);
+    } else icon.textContent = '+';
     create('span', navLink, 'New task').className = 'label';
     navLink.addEventListener('click', event => {
       if (disposed || !navHost?.isConnected || event.isTrusted !== true) { event.preventDefault(); return; }
