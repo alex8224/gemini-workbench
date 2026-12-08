@@ -1205,6 +1205,7 @@ test('route change preserves persisted auto mode across conversations', async ()
   await h.clock.advance(200);
   assert.equal(clickCountMaterial(h), 1);
 
+  card.card.remove();
   h.setRoute('/app/new-conversation', '?id=2');
   await h.clock.advance(600);
   assert.equal(h.api.mode, 'auto', 'route change keeps persisted auto mode');
@@ -1212,7 +1213,6 @@ test('route change preserves persisted auto mode across conversations', async ()
   await h.clock.advance(300);
   assert.equal(clickCountMaterial(h), 2, 'auto approval continues on new route');
   assert.equal(extra.primaryButton.isConnected, true);
-  assert.equal(card.card.isConnected, true);
 });
 
 test('persisted auto mode survives full page reload and can be turned off', async () => {
@@ -1236,11 +1236,11 @@ test('persisted auto mode survives full page reload and can be turned off', asyn
   const h2 = makeHarness();
   h2.window.localStorage = fakeStorage;
   makeModel(h2);
-  const card = makeCard(h2, {labels: ['Allow']});
+  makeCard(h2, {labels: ['Allow']});
   h2.load();
   await h2.clock.advance(250);
   assert.equal(h2.api.mode, 'auto', 'reload restores persisted auto mode');
-  assert.equal(card.clicks.length, 1, 'restored auto mode approves eligible card');
+  assert.equal(clickCountMaterial(h2), 1, 'restored auto mode approves eligible card');
 
   // Explicit trusted click turns off and persists manual
   await disableAuto(h2);
@@ -1379,7 +1379,8 @@ test('no model picker: no floating UI and the mode stays manual', async () => {
 });
 
 test('a rebuilt model picker moves the control back and resumes persisted auto mode', async () => {
-  const {h, model} = await setup({}, {});
+  const {h, model, card} = await setup({}, {});
+  card.card.remove();
   const beforeClicks = clickCountMaterial(h);
   await enableAuto(h);
   assert.equal(h.api.mode, 'auto');
@@ -1404,7 +1405,8 @@ test('a rebuilt model picker moves the control back and resumes persisted auto m
 });
 
 test('a temporarily missing model button pauses auto approval until the picker returns', async () => {
-  const {h, model} = await setup({}, {});
+  const {h, model, card: initialCard} = await setup({}, {});
+  initialCard.card.remove();
   await enableAuto(h);
   assert.equal(h.api.mode, 'auto');
 
@@ -1497,6 +1499,6 @@ test('upgrading approval UI disposes the old version and defaults to manual', as
   const h = makeHarness(); makeModel(h); let disposed = 0;
   h.window.__geminiAutoAllowV1 = {version: '2.0.0', dispose() { disposed++; }};
   h.load(); await h.clock.advance(0);
-  assert.equal(disposed, 1); assert.equal(h.api.version, '2.1.0');
+  assert.equal(disposed, 1); assert.equal(h.api.version, '2.2.0');
   assert.equal(h.api.mode, 'manual');
 });

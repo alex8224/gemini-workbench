@@ -81,7 +81,6 @@
     const currentRoute = location.pathname + location.search;
     if (currentRoute !== route) {
       route = currentRoute;
-      clickedCards = new WeakSet();
       paint('已切换页面，保持自动允许');
     }
     const candidates = [];
@@ -212,10 +211,7 @@
     interval = setInterval(() => {
       place();
       const currentRoute = location.pathname + location.search;
-      if (currentRoute !== route) {
-        route = currentRoute;
-        clickedCards = new WeakSet();
-      }
+      if (currentRoute !== route) route = currentRoute;
       schedule();
     }, 500);
   }
