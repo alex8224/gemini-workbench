@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   if (location.origin !== 'https://gemini.google.com' || window.top !== window) return;
-  const VERSION = '2.1.0';
+  const VERSION = '2.2.0';
   const previous = window.__geminiAutoAllowV1;
   if (previous?.version === VERSION) return;
   previous?.dispose?.();
@@ -9,8 +9,23 @@
   const CARD = 'remy-confirmation-card-v2';
   const ALLOW = 'gem-button.primary-button button';
   const MODEL = '[data-test-id="bard-mode-menu-button"]';
-  const WARNING = '自动允许会批准当前及后续有效卡片，可能执行命令；仅在可信任务中开启。刷新或切换对话恢复默认。';
-  let mode = 'manual';
+  const STORAGE_KEY = 'gemini_auto_allow_mode_v1';
+  const WARNING = '自动允许会批准当前及后续有效卡片，可能执行命令；仅在可信任务中开启。状态已持久化，关闭开关或退出启动器恢复手动。';
+
+  function readSavedMode() {
+    try {
+      return window.localStorage?.getItem(STORAGE_KEY) === 'auto' ? 'auto' : 'manual';
+    } catch (_) {
+      return 'manual';
+    }
+  }
+  function writeSavedMode(next) {
+    try {
+      window.localStorage?.setItem(STORAGE_KEY, next === 'auto' ? 'auto' : 'manual');
+    } catch (_) {}
+  }
+
+  let mode = readSavedMode();
   let disposed = false;
   let route = location.pathname + location.search;
   let clickedCards = new WeakSet();
@@ -50,8 +65,9 @@
     if (host && host.getAttribute('data-mode') !== mode) host.setAttribute('data-mode', mode);
   }
 
-  function manual(message = '手动确认') {
+  function manual(message = '手动确认', persist = false) {
     mode = 'manual';
+    if (persist) writeSavedMode('manual');
     if (pending !== null) clearTimeout(pending);
     pending = null;
     paint(message);
@@ -61,14 +77,12 @@
     pending = null;
     if (disposed || mode !== 'auto') return;
     place();
-    if (mode !== 'auto') return;
-    if (!host?.isConnected) { manual(); return; }
+    if (mode !== 'auto' || !host?.isConnected) return;
     const currentRoute = location.pathname + location.search;
     if (currentRoute !== route) {
       route = currentRoute;
       clickedCards = new WeakSet();
-      manual('已切换页面，恢复手动');
-      return;
+      paint('已切换页面，保持自动允许');
     }
     const candidates = [];
     for (const card of document.querySelectorAll(CARD)) {
@@ -88,12 +102,12 @@
       button.click();
       paint('已点击允许；本卡片不重复点击');
     } catch (_) {
-      manual('点击失败，恢复手动');
+      paint('点击失败，等待下次重试');
     }
   }
 
   function schedule() {
-    if (!disposed && mode === 'auto' && pending === null) {
+    if (!disposed && mode === 'auto' && host?.isConnected && pending === null) {
       pending = setTimeout(scan, 150);
     }
   }
@@ -111,15 +125,19 @@
     const switcher = model?.closest('bard-mode-switcher');
     if (!container || switcher?.parentElement !== container) {
       if (host.isConnected) host.remove();
-      manual('等待模型选择器，保持手动');
+      if (pending !== null) { clearTimeout(pending); pending = null; }
+      paint(mode === 'auto' ? '等待模型选择器，暂停自动允许' : '等待模型选择器，保持手动');
       return;
     }
     if (host.parentElement !== container) {
-      if (mode === 'auto') manual('输入区更新，恢复手动');
       const computed = getComputedStyle(model);
       host.style.font = computed.font;
       host.style.color = computed.color;
       container.insertBefore(host, switcher);
+      if (mode === 'auto') {
+        paint('自动允许已恢复');
+        schedule();
+      }
     }
   }
 
@@ -160,7 +178,7 @@
     toggle.type = 'button';
     toggle.setAttribute('role', 'switch');
     toggle.setAttribute('aria-label', '自动允许');
-    toggle.setAttribute('aria-checked', 'false');
+    toggle.setAttribute('aria-checked', mode === 'auto' ? 'true' : 'false');
     const bolt = document.createElement('span');
     bolt.className = 'bolt';
     bolt.setAttribute('aria-hidden', 'true');
@@ -169,21 +187,22 @@
     track.className = 'track'; track.setAttribute('aria-hidden', 'true');
     toggle.append(bolt, modeLabel, track);
     toggle.addEventListener('click', event => {
-      // Only an actual user interaction may enable automatic approvals.
+      // Only an actual user interaction may enable or disable automatic approvals.
       if (disposed || !host?.isConnected || !event.isTrusted) return;
-      if (mode === 'auto') { manual(); return; }
+      if (mode === 'auto') { manual('手动确认', true); return; }
       route = location.pathname + location.search;
       mode = 'auto';
+      writeSavedMode('auto');
       paint('自动允许已开启');
       schedule();
     });
     status = document.createElement('p');
     status.className = 'sr-only';
     status.setAttribute('role', 'status');
-    status.textContent = '手动确认';
+    status.textContent = mode === 'auto' ? '自动允许已恢复' : '手动确认';
     panel.append(toggle, status);
     shadow.append(style, panel);
-    paint('手动确认');
+    paint(mode === 'auto' ? '自动允许已恢复' : '手动确认');
     place();
     observer = new MutationObserver(schedule);
     observer.observe(document.documentElement, {
@@ -196,14 +215,13 @@
       if (currentRoute !== route) {
         route = currentRoute;
         clickedCards = new WeakSet();
-        manual('已切换页面，恢复手动');
       }
       schedule();
     }, 500);
   }
 
   function dispose() {
-    manual();
+    manual('手动确认', false);
     disposed = true;
     observer?.disconnect();
     clearInterval(interval);

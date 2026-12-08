@@ -23,7 +23,7 @@ const CARD_TAG = 'remy-confirmation-card-v2';
 const HOST_ID = 'gemini-auto-allow-control-v1';
 const MODEL_SELECTOR = '[data-test-id="bard-mode-menu-button"]';
 const MODEL_LABEL = '模型选择器';
-const WARNING_TEXT = '自动允许会批准当前及后续有效卡片，可能执行命令；仅在可信任务中开启。刷新或切换对话恢复默认。';
+const WARNING_TEXT = '自动允许会批准当前及后续有效卡片，可能执行命令；仅在可信任务中开启。状态已持久化，关闭开关或退出启动器恢复手动。';
 // Production writes `host.style.font = computed.font` / `host.style.color = computed.color`.
 const FAKE_FONT = '500 14px Google Sans';
 const FAKE_COLOR = 'rgb(11, 22, 33)';
@@ -1199,32 +1199,53 @@ test('dispose() removes the panel, stops observers/timers and keeps DOM quiet', 
   assert.equal(findHost(h).isConnected, false);
 });
 
-test('route change resets auto mode back to manual', async () => {
+test('route change preserves persisted auto mode across conversations', async () => {
   const {h, card} = await setup({}, {});
   await enableAuto(h);
   await h.clock.advance(200);
   assert.equal(clickCountMaterial(h), 1);
 
   h.setRoute('/app/new-conversation', '?id=2');
-  await h.clock.advance(600); // interval notices the route change
-  assert.equal(h.api.mode, 'manual', 'route change must drop back to manual');
+  await h.clock.advance(600);
+  assert.equal(h.api.mode, 'auto', 'route change keeps persisted auto mode');
   const extra = makeCard(h, {labels: ['Allow']});
-  await h.clock.advance(2000);
-  assert.equal(clickCountMaterial(h), 1, 'no automatic approval after route change');
+  await h.clock.advance(300);
+  assert.equal(clickCountMaterial(h), 2, 'auto approval continues on new route');
   assert.equal(extra.primaryButton.isConnected, true);
   assert.equal(card.card.isConnected, true);
 });
 
-test('route reset also runs on the scan path when a mutation fires first', async () => {
-  const {h} = await setup({}, {});
-  await enableAuto(h);
-  h.setRoute('/app/other');
-  // a mutation-triggered scan happens before the 500ms interval
-  const late = makeCard(h, {});
-  await h.clock.advance(200);
-  assert.equal(h.api.mode, 'manual');
-  assert.equal(clickCountMaterial(h), 0);
-  assert.equal(late.primaryButton.isConnected, true);
+test('persisted auto mode survives full page reload and can be turned off', async () => {
+  const store = new Map();
+  const fakeStorage = {
+    getItem(k) { return store.has(k) ? store.get(k) : null; },
+    setItem(k, v) { store.set(k, String(v)); },
+  };
+  const h1 = makeHarness();
+  h1.window.localStorage = fakeStorage;
+  makeModel(h1);
+  h1.load();
+  await h1.clock.advance(0);
+  assert.equal(h1.api.mode, 'manual');
+  await enableAuto(h1);
+  assert.equal(store.get('gemini_auto_allow_mode_v1'), 'auto');
+  h1.api.dispose();
+  assert.equal(store.get('gemini_auto_allow_mode_v1'), 'auto', 'dispose does not erase user preference');
+
+  // Simulated full page reload
+  const h2 = makeHarness();
+  h2.window.localStorage = fakeStorage;
+  makeModel(h2);
+  const card = makeCard(h2, {labels: ['Allow']});
+  h2.load();
+  await h2.clock.advance(250);
+  assert.equal(h2.api.mode, 'auto', 'reload restores persisted auto mode');
+  assert.equal(card.clicks.length, 1, 'restored auto mode approves eligible card');
+
+  // Explicit trusted click turns off and persists manual
+  await disableAuto(h2);
+  assert.equal(h2.api.mode, 'manual');
+  assert.equal(store.get('gemini_auto_allow_mode_v1'), 'manual');
 });
 
 test('re-injection is idempotent', async () => {
@@ -1357,7 +1378,7 @@ test('no model picker: no floating UI and the mode stays manual', async () => {
   assert.equal(host.isConnected, false, 'still not floating');
 });
 
-test('a rebuilt model picker moves the control back and resets auto to manual', async () => {
+test('a rebuilt model picker moves the control back and resumes persisted auto mode', async () => {
   const {h, model} = await setup({}, {});
   const beforeClicks = clickCountMaterial(h);
   await enableAuto(h);
@@ -1368,49 +1389,42 @@ test('a rebuilt model picker moves the control back and resets auto to manual', 
   model.remove(); // conversation change: Angular discards the whole input area
   await h.clock.advance(600);
   assert.equal(host.isConnected, false, 'control leaves the page with its old parent');
-  assert.equal(h.api.mode, 'manual', 'losing the picker drops back to manual');
+  assert.equal(h.api.mode, 'auto', 'user preference stays auto while picker is away');
 
   const rebuilt = makeModel(h);
   const late = makeCard(h, {});
-  await h.clock.advance(600);
+  await h.clock.advance(800);
   assert.equal(findHost(h), host, 'the same control element is reused');
   assert.equal(host.parentElement, rebuilt.container, 'control follows the rebuilt container');
   assert.equal(rebuilt.container.children[0], host);
   assert.equal(rebuilt.container.children[1], rebuilt.switcher);
-  assert.equal(h.api.mode, 'manual', 'auto is not silently restored');
-  await h.clock.advance(1000);
-  assert.equal(clickCountMaterial(h), beforeClicks, 'no automatic approval after the picker was rebuilt');
+  assert.equal(h.api.mode, 'auto');
+  assert.equal(clickCountMaterial(h), beforeClicks + 1, 'auto approval resumes after picker rebuild');
   assert.equal(late.primaryButton.isConnected, true);
 });
 
-test('a temporarily missing model button keeps manual mode and blocks auto approval', async () => {
+test('a temporarily missing model button pauses auto approval until the picker returns', async () => {
   const {h, model} = await setup({}, {});
   await enableAuto(h);
   assert.equal(h.api.mode, 'auto');
 
   model.model.remove(); // model button unmounts, container survives
   await h.clock.advance(600);
-  assert.equal(h.api.mode, 'manual', 'missing model button sends the control back to manual');
+  assert.equal(h.api.mode, 'auto');
   assert.equal(findHost(h).isConnected, false, 'no floating control while the picker is incomplete');
 
   const card = makeCard(h, {});
   await h.clock.advance(2000);
   assert.equal(clickCountMaterial(h), 0, 'no clicks while the picker is missing');
 
-  // explicit auto while the picker is still missing must keep failing closed
-  await enableAuto(h);
-  await h.clock.advance(1000);
-  assert.equal(clickCountMaterial(h), 0);
-  assert.equal(card.primaryButton.isConnected, true);
-  assert.equal(findHost(h).isConnected, false);
-
-  // once the model button is back the control returns to the toolbar, in flow
+  // once the model button is back the control returns to the toolbar, in flow, and resumes
   model.switcher.append(model.model);
-  await h.clock.advance(600);
+  await h.clock.advance(800);
   const host = findHost(h);
   assert.equal(host.parentElement, model.container);
   assert.ok(model.container.children[0] === host);
   assert.ok(model.container.children[1] === model.switcher);
+  assert.equal(clickCountMaterial(h), 1, 'resumes approval after picker returns');
 });
 
 test('repeated placement does not feed the mutation observer', async () => {
