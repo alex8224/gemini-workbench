@@ -1243,7 +1243,7 @@ test('persisted auto mode survives full page reload and can be turned off', asyn
   assert.equal(clickCountMaterial(h2), 1, 'restored auto mode approves eligible card');
 
   // Explicit trusted click turns off and persists manual
-  await disableAuto(h2);
+  await enableAuto(h2);
   assert.equal(h2.api.mode, 'manual');
   assert.equal(store.get('gemini_auto_allow_mode_v1'), 'manual');
 });
