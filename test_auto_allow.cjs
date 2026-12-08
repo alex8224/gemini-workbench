@@ -1243,7 +1243,7 @@ test('persisted auto mode survives full page reload and can be turned off', asyn
   assert.equal(clickCountMaterial(h2), 1, 'restored auto mode approves eligible card');
 
   // Explicit trusted click turns off and persists manual
-  findToggle(h2).dispatchEvent(new FakeEvent('click', {isTrusted: true}));
+  findHost(h2).shadowRoot.querySelector('button').dispatchEvent(new FakeEvent('click', {isTrusted: true}));
   await h2.clock.advance(0);
   assert.equal(h2.api.mode, 'manual');
   assert.equal(store.get('gemini_auto_allow_mode_v1'), 'manual');
