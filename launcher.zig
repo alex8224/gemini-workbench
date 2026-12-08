@@ -4,8 +4,8 @@ const adapter = @import("zig_adapter.zig");
 const cdp = @import("zig_cdp.zig");
 const c = w.c;
 const a = w.a;
-const script = @embedFile("auto_allow.js") ++ "\n;\n" ++ @embedFile("ui_workbench_v2.js");
-const dispose_script = "window.__geminiWorkbenchV1?.dispose?.();window.__geminiAutoAllowV1?.dispose?.();";
+const script = @embedFile("auto_allow.js") ++ "\n;\n" ++ @embedFile("ui_workbench_v2.js") ++ "\n;\n" ++ @embedFile("steer_queue.js");
+const dispose_script = "window.__geminiSteerQueueV1?.dispose?.();window.__geminiWorkbenchV1?.dispose?.();window.__geminiAutoAllowV1?.dispose?.();";
 var stopping: std.atomic.Value(bool) = .init(false);
 fn control(kind: c.DWORD) callconv(.c) c.BOOL {
     if (kind == c.CTRL_C_EVENT or kind == c.CTRL_BREAK_EVENT or kind == c.CTRL_CLOSE_EVENT) {

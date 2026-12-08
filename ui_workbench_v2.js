@@ -504,7 +504,7 @@
       if (disposed || !navHost?.isConnected || event.isTrusted !== true) { event.preventDefault(); return; }
       const editor = unique(EDITOR);
       const hasAttachment = document.querySelector('input-area-v2 file-preview,input-area-v2 uploader-file-preview,input-area-v2 [data-test-id="attachment-preview"]');
-      if ((editor?.innerText || '').trim() || hasAttachment || editor?.querySelector('img') || generating() || pendingCards().length) {
+      if ((editor?.innerText || '').trim() || hasAttachment || editor?.querySelector('img') || generating() || pendingCards().length || (window.__geminiSteerQueueV1?.count || 0) > 0) {
         if (!window.confirm('新建 Task 将离开当前页面。请先保存草稿或处理进行中的任务，仍要继续吗？')) event.preventDefault();
       }
     });
