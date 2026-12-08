@@ -773,14 +773,32 @@ function makeHarness({
   const hub = new FakeObserverHub(clock);
   const document = new FakeDocument();
   document.readyState = readyState;
+  document.visibilityState = 'visible';
   document.observers = new Set();
   const location = {origin, pathname, search, href: `${origin}${pathname}${search}`};
   const context = {};
+  const historyCalls = [];
+  class FakeDate extends Date {
+    constructor(...args) {
+      if (args.length === 0) super(clock.now);
+      else super(...args);
+    }
+    static now() {
+      return clock.now;
+    }
+  }
 
   const window = {
     __proto__: context,
     document,
     location,
+    innerWidth: 1280,
+    innerHeight: 800,
+    history: {
+      back() {
+        historyCalls.push('back');
+      },
+    },
     get top() {
       return topIsSelf ? window : {name: 'top-different'};
     },
@@ -804,6 +822,10 @@ function makeHarness({
     clearTimeout: window.clearTimeout,
     setInterval: window.setInterval,
     clearInterval: window.clearInterval,
+    Date: FakeDate,
+    URL: URL,
+    Map: Map,
+    Set: Set,
     Object: Object,
     WeakSet: WeakSet,
     Number: Number,
@@ -816,6 +838,7 @@ function makeHarness({
     clock,
     document,
     location,
+    historyCalls,
     window: sandbox.window,
     context: vmContext,
     load() {
@@ -1500,6 +1523,401 @@ test('upgrading approval UI disposes the old version and defaults to manual', as
   const h = makeHarness(); makeModel(h); let disposed = 0;
   h.window.__geminiAutoAllowV1 = {version: '2.0.0', dispose() { disposed++; }};
   h.load(); await h.clock.advance(0);
-  assert.equal(disposed, 1); assert.equal(h.api.version, '2.2.0');
+  assert.equal(disposed, 1); assert.equal(h.api.version, '2.3.0');
   assert.equal(h.api.mode, 'manual');
+});
+
+// ---------------------------------------------------------------------------
+// V2.3.0: background wake-up (tick/minimized) + cross-session auto-hop approval
+// ---------------------------------------------------------------------------
+
+function allowClicks(h) {
+  return h.document.clicks.filter(el => el.localName === 'button').length;
+}
+
+function makeCrossToggle(h) {
+  return findHost(h).shadowRoot.querySelector('[aria-label="跨会话自动审批"]');
+}
+
+async function enableCrossSession(h) {
+  const cross = makeCrossToggle(h);
+  assert.ok(cross, 'cross-session toggle switch exists');
+  cross.dispatchEvent(new FakeEvent('click', {isTrusted: true}));
+  await h.clock.advance(0);
+  return cross;
+}
+
+function makeSidebar(h, entries, onNavigate) {
+  const doc = h.document;
+  const list = doc.createElement('conversations-list');
+  const map = new Map();
+  for (const entry of entries) {
+    const item = doc.createElement('gem-nav-list-item');
+    item.setAttribute('data-test-id', 'conversation');
+    item.setAttribute('data-conversation-id', `c_${entry.id}`);
+    const link = doc.createElement('a');
+    link.setAttribute('href', `/app/${entry.id}`);
+    if (entry.active) {
+      link.className = 'is-active';
+      link.setAttribute('aria-current', 'page');
+    }
+    const badge = doc.createElement('remy-goal-status-badge');
+    let icon = null;
+    const setNeedsInput = enabled => {
+      if (enabled && !icon) {
+        icon = doc.createElement('gem-icon');
+        icon.className = 'badge-icon needs-input';
+        badge.append(icon);
+      } else if (!enabled && icon) {
+        icon.remove();
+        icon = null;
+      }
+    };
+    if (entry.needsInput) setNeedsInput(true);
+    link.append(badge);
+    item.append(link);
+    list.append(item);
+    link.addEventListener('click', () => {
+      for (const rec of map.values()) {
+        rec.link.className = '';
+        rec.link.removeAttribute('aria-current');
+      }
+      link.className = 'is-active';
+      link.setAttribute('aria-current', 'page');
+      h.setRoute(`/app/${entry.id}`);
+      if (onNavigate) onNavigate(entry.id);
+    });
+    map.set(entry.id, {item, link, badge, setNeedsInput});
+  }
+  doc.documentElement.append(list);
+  return {list, map};
+}
+
+function makeComposer(h, {draft = '', attachment = false} = {}) {
+  const doc = h.document;
+  const area = doc.createElement('input-area-v2');
+  const rich = doc.createElement('rich-textarea');
+  const editor = doc.createElement('div');
+  editor.className = 'ql-editor';
+  editor.setAttribute('role', 'textbox');
+  editor.textContent = draft;
+  rich.append(editor);
+  area.append(rich);
+  let preview = null;
+  const setAttachment = enabled => {
+    if (enabled && !preview) {
+      preview = doc.createElement('file-preview');
+      area.append(preview);
+    } else if (!enabled && preview) {
+      preview.remove();
+      preview = null;
+    }
+  };
+  if (attachment) setAttachment(true);
+  doc.documentElement.append(area);
+  return {area, editor, setAttachment};
+}
+
+test('cross-session switch requires trusted click in auto mode and persists across reload', async () => {
+  const store = new Map();
+  const localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const h = makeHarness({pathname: '/app/convb'});
+  h.window.localStorage = localStorage;
+  makeModel(h);
+  h.load();
+  await h.clock.advance(0);
+
+  const cross = makeCrossToggle(h);
+  assert.equal(h.api.crossSession, false);
+  assert.equal(cross.getAttribute('aria-checked'), 'false');
+
+  // Cannot enable cross-session while main mode is manual
+  cross.dispatchEvent(new FakeEvent('click', {isTrusted: true}));
+  assert.equal(h.api.crossSession, false);
+
+  // Enable main auto mode first, then untrusted click on cross still fails
+  await enableAuto(h);
+  cross.dispatchEvent(new FakeEvent('click', {isTrusted: false}));
+  assert.equal(h.api.crossSession, false);
+
+  // Trusted click enables and persists
+  await enableCrossSession(h);
+  assert.equal(h.api.crossSession, true);
+  assert.equal(cross.getAttribute('aria-checked'), 'true');
+  assert.equal(store.get('gemini_auto_allow_cross_session_v1'), 'on');
+
+  // Survives full reload
+  const h2 = makeHarness({pathname: '/app/convb'});
+  h2.window.localStorage = localStorage;
+  makeModel(h2);
+  h2.load();
+  await h2.clock.advance(0);
+  assert.equal(h2.api.mode, 'auto');
+  assert.equal(h2.api.crossSession, true);
+  assert.equal(makeCrossToggle(h2).getAttribute('aria-checked'), 'true');
+});
+
+test('tick() approves valid card even when window is minimized (hidden + 0x0 viewport) while still blocking CSS-hidden cards', async () => {
+  const h = makeHarness({pathname: '/app/conva'});
+  const model = makeModel(h);
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+
+  // Simulate minimized Electron window: hidden + 0x0 viewport + 0x0 rects
+  h.document.visibilityState = 'hidden';
+  h.window.innerWidth = 0;
+  h.window.innerHeight = 0;
+  model.model.rect = {width: 0, height: 0};
+
+  const hiddenCard = makeCard(h, {});
+  hiddenCard.primaryButton.rect = {width: 0, height: 0};
+  h.document.styles.set(hiddenCard.card, {display: 'none'});
+
+  const validCard = makeCard(h, {});
+  validCard.primaryButton.rect = {width: 0, height: 0};
+
+  // Explicit CDP wake-up via tick() without relying on throttled timers
+  const ran = h.api.tick();
+  assert.equal(ran, true);
+  assert.equal(h.document.clicks.filter(el => el === validCard.primaryButton).length, 1);
+  assert.equal(h.document.clicks.filter(el => el === hiddenCard.primaryButton).length, 0);
+});
+
+test('cross-session hop switches to background needs-input session, approves, returns, and avoids immediate bounce', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  makeComposer(h);
+  const visited = [];
+  let cardA = null;
+  const sidebar = makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: false},
+  ], id => {
+    visited.push(id);
+    if (cardA) { cardA.card.remove(); cardA = null; }
+    if (id === 'conva') {
+      // Simulate delayed Angular render of the confirmation card in convA
+      h.window.setTimeout(() => {
+        if (h.location.pathname === '/app/conva') {
+          cardA = makeCard(h, {});
+        }
+      }, 250);
+    }
+  });
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  // Background session A enters needs-input state
+  sidebar.map.get('conva').setNeedsInput(true);
+  await h.clock.advance(1500);
+
+  // Should have hopped to conva, clicked Allow once, waited 600ms, and hopped back to convb
+  assert.deepEqual(visited, ['conva', 'convb']);
+  assert.equal(h.location.pathname, '/app/convb');
+  assert.equal(h.api.hopState, 'idle');
+  assert.equal(allowClicks(h), 1);
+
+  // Even if sidebar badge on conva lags for 2s after returning, post-approve cooldown prevents bouncing back
+  await h.clock.advance(2000);
+  assert.deepEqual(visited, ['conva', 'convb']);
+});
+
+test('cross-session hop defers while current conversation has editor draft or attachment, then runs once cleared', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  const composer = makeComposer(h, {draft: 'half typed message'});
+  const visited = [];
+  makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: true},
+  ], id => {
+    visited.push(id);
+    if (id === 'conva') makeCard(h, {});
+  });
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  await h.clock.advance(2000);
+  assert.deepEqual(visited, [], 'must not leave while editor has draft text');
+
+  // Clear text but add attachment preview -> still must not leave
+  composer.editor.textContent = '';
+  composer.setAttachment(true);
+  await h.clock.advance(1500);
+  assert.deepEqual(visited, [], 'must not leave while attachment preview exists');
+
+  // Clear attachment -> now safely hops, approves, and returns
+  composer.setAttachment(false);
+  await h.clock.advance(2000);
+  assert.deepEqual(visited, ['conva', 'convb']);
+  assert.equal(allowClicks(h), 1);
+});
+
+test('cross-session hop waits for typing/IME idle when visible, but runs immediately when window is hidden', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  makeComposer(h);
+  const visited = [];
+  makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: true},
+  ], id => {
+    visited.push(id);
+    if (id === 'conva') makeCard(h, {});
+  });
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  // Simulate user typing while visible
+  h.document.dispatchEvent(new FakeEvent('keydown', {isTrusted: true}));
+  await h.clock.advance(1000);
+  assert.deepEqual(visited, [], 'must not interrupt active typing');
+
+  // Simulate IME composition
+  h.document.dispatchEvent(new FakeEvent('compositionstart', {isTrusted: true}));
+  await h.clock.advance(3000);
+  assert.deepEqual(visited, [], 'must not interrupt active IME composition');
+
+  // Window goes hidden -> user is not typing in Gemini anymore, immediately safe
+  h.document.visibilityState = 'hidden';
+  await h.clock.advance(1600);
+  assert.deepEqual(visited, ['conva', 'convb']);
+  assert.equal(allowClicks(h), 1);
+});
+
+test('current conversation card takes priority over background needs-input hop', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  makeComposer(h);
+  const currentCard = makeCard(h, {});
+  const visited = [];
+  makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: true},
+  ], id => {
+    visited.push(id);
+    if (id === 'conva') {
+      currentCard.card.remove();
+      makeCard(h, {});
+    }
+  });
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  await h.clock.advance(200);
+  // First click must approve current conversation's card before hopping away
+  assert.equal(h.document.clicks[0], currentCard.primaryButton);
+
+  // Subsequent scan hops to approve background conva and returns
+  await h.clock.advance(2000);
+  assert.deepEqual(visited, ['conva', 'convb']);
+  assert.equal(allowClicks(h), 2);
+});
+
+test('non-card needs-input returns after timeout, cools down to prevent loops, and resets cooldown when badge clears', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  makeComposer(h);
+  const visited = [];
+  let spawnCardOnA = false;
+  const sidebar = makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: true},
+  ], id => {
+    visited.push(id);
+    if (id === 'conva' && spawnCardOnA) makeCard(h, {});
+  });
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  // Visit conva -> no card appears -> times out at 3500ms -> returns to convb
+  await h.clock.advance(4500);
+  assert.deepEqual(visited, ['conva', 'convb']);
+  assert.equal(h.location.pathname, '/app/convb');
+  assert.equal(allowClicks(h), 0);
+
+  // Stays in cooldown for 20s without bouncing back
+  await h.clock.advance(20000);
+  assert.deepEqual(visited, ['conva', 'convb']);
+
+  // Badge clears (user answered question) then re-appears later with an actual confirmation card
+  sidebar.map.get('conva').setNeedsInput(false);
+  await h.clock.advance(600);
+  spawnCardOnA = true;
+  sidebar.map.get('conva').setNeedsInput(true);
+  await h.clock.advance(1600);
+  assert.deepEqual(visited, ['conva', 'convb', 'conva', 'convb']);
+  assert.equal(allowClicks(h), 1);
+});
+
+test('manual navigation during an active hop aborts auto-return so user is never yanked back', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  makeComposer(h);
+  const visited = [];
+  const sidebar = makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: true},
+    {id: 'convc', active: false, needsInput: false},
+  ], id => {
+    visited.push(id);
+  });
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  // Let hop reach conva and enter approving phase
+  await h.clock.advance(400);
+  assert.equal(h.location.pathname, '/app/conva');
+  assert.equal(h.api.hopState, 'approving');
+
+  // User manually clicks convc mid-hop
+  sidebar.map.get('convc').link.click();
+  await h.clock.advance(5000);
+
+  // Must stay on convc and never yank back to convb
+  assert.equal(h.location.pathname, '/app/convc');
+  assert.equal(h.api.hopState, 'idle');
+  assert.deepEqual(visited, ['conva', 'convc']);
+});
+
+test('dispose() aborts active hop and detaches activity listeners cleanly', async () => {
+  const h = makeHarness({pathname: '/app/convb'});
+  makeModel(h);
+  makeComposer(h);
+  makeSidebar(h, [
+    {id: 'convb', active: true, needsInput: false},
+    {id: 'conva', active: false, needsInput: true},
+  ], () => {});
+  h.load();
+  await h.clock.advance(0);
+  await enableAuto(h);
+  await enableCrossSession(h);
+
+  await h.clock.advance(400);
+  assert.equal(h.api.hopState, 'approving');
+  const api = h.api;
+  api.dispose();
+  assert.equal(api.hopState, 'idle');
+  assert.equal(h.clock.pendingTimeouts, 0);
+  assert.equal(h.document.listeners.get('keydown')?.length || 0, 0);
+  assert.equal(h.document.listeners.get('input')?.length || 0, 0);
+  assert.equal(h.document.listeners.get('pointerdown')?.length || 0, 0);
+  assert.equal(h.document.listeners.get('compositionstart')?.length || 0, 0);
+  assert.equal(h.document.listeners.get('compositionend')?.length || 0, 0);
 });
