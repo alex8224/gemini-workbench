@@ -1,0 +1,902 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gemini 增强界面推荐设计（含优雅用量展示）</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar-bg: #f8f9fa;
+    --sidebar-border: rgba(15, 23, 42, 0.06);
+    --glow-1: rgba(129, 140, 248, 0.25);
+    --glow-2: rgba(167, 139, 250, 0.19);
+    --glow-3: rgba(96, 165, 250, 0.15);
+    --text-1: #1f1f1f;
+    --text-2: #5f6368;
+    --text-3: #80868b;
+    --hover: rgba(15, 23, 42, 0.055);
+    --active-nav: #e9eef6;
+    --composer-bg: #ffffff;
+    --composer-border: rgba(15, 23, 42, 0.06);
+    --composer-shadow: 0 3px 16px rgba(26, 35, 126, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+    --pill-bg: rgba(255, 255, 255, 0.86);
+    --pill-border: rgba(15, 23, 42, 0.08);
+    --pill-shadow: 0 4px 18px rgba(79, 70, 229, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --popover-bg: rgba(255, 255, 255, 0.94);
+    --popover-shadow: 0 12px 36px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+    --track-bg: rgba(15, 23, 42, 0.08);
+    --accent: #1a73e8;
+    --accent-soft: rgba(26, 115, 232, 0.10);
+    --amber: #d97706;
+    --amber-bg: rgba(245, 158, 11, 0.14);
+    --amber-bg-strong: rgba(245, 158, 11, 0.22);
+    --amber-border: rgba(217, 119, 6, 0.30);
+    --amber-text: #92400e;
+    --danger: #dc2626;
+    --danger-bg: rgba(220, 38, 38, 0.11);
+    --danger-border: rgba(220, 38, 38, 0.26);
+    --danger-text: #b91c1c;
+    --stop-bg: #1f1f1f;
+    --stop-fg: #ffffff;
+    --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .approval-track { position: relative; flex: 0 0 26px; width: 26px; height: 16px; border-radius: 999px; background: #c4c7c5; }
+  .approval-track::after { content: ''; position: absolute; left: 3px; top: 3px; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
+  .inline-approval.auto .approval-track { background: var(--amber-text); }
+  .inline-approval.auto .approval-track::after { transform: translateX(10px); }
+  .inline-approval:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+  body.dark {
+    --bg: #131314;
+    --sidebar-bg: #1e1f20;
+    --sidebar-border: rgba(255, 255, 255, 0.06);
+    --glow-1: rgba(99, 102, 241, 0.17);
+    --glow-2: rgba(139, 92, 246, 0.13);
+    --glow-3: rgba(59, 130, 246, 0.11);
+    --text-1: #e3e3e3;
+    --text-2: #a8abb2;
+    --text-3: #757982;
+    --hover: rgba(255, 255, 255, 0.07);
+    --active-nav: #282a2c;
+    --composer-bg: #1e1f20;
+    --composer-border: rgba(255, 255, 255, 0.08);
+    --composer-shadow: 0 4px 20px rgba(0, 0, 0, 0.36);
+    --pill-bg: rgba(32, 33, 36, 0.88);
+    --pill-border: rgba(255, 255, 255, 0.10);
+    --pill-shadow: 0 6px 24px rgba(0, 0, 0, 0.36);
+    --popover-bg: rgba(34, 35, 39, 0.96);
+    --popover-shadow: 0 14px 40px rgba(0, 0, 0, 0.48);
+    --track-bg: rgba(255, 255, 255, 0.10);
+    --accent: #8ab4f8;
+    --accent-soft: rgba(138, 180, 248, 0.14);
+    --amber: #f59e0b;
+    --amber-bg: rgba(251, 191, 36, 0.15);
+    --amber-bg-strong: rgba(251, 191, 36, 0.24);
+    --amber-border: rgba(251, 191, 36, 0.34);
+    --amber-text: #fcd34d;
+    --danger: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.16);
+    --danger-border: rgba(248, 113, 113, 0.32);
+    --danger-text: #fca5a5;
+    --stop-bg: #e3e3e3;
+    --stop-fg: #131314;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text-1);
+    height: 100vh;
+    display: flex;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+
+  /* 左侧边栏 */
+  .sidebar {
+    width: 220px;
+    flex-shrink: 0;
+    background: var(--sidebar-bg);
+    border-right: 1px solid var(--sidebar-border);
+    padding: 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px 14px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  .spark {
+    width: 16px;
+    height: 16px;
+    background: linear-gradient(135deg, #4285f4, #9b72cb, #d96570);
+    clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    color: var(--text-1);
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.14s ease;
+  }
+  .nav-item:hover { background: var(--hover); }
+  .nav-item.active { background: var(--active-nav); font-weight: 500; }
+  .nav-item svg { width: 15px; height: 15px; color: var(--text-2); flex-shrink: 0; }
+  .nav-badge {
+    margin-left: auto;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .nav-section {
+    margin-top: 14px;
+    padding: 0 12px 4px;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .nav-history {
+    font-size: 12.5px;
+    color: var(--text-2);
+    height: 30px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    border-radius: 999px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-history:hover { background: var(--hover); }
+
+  /* 主画布 */
+  .stage {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 28px 110px;
+    isolation: isolate;
+    min-width: 0;
+  }
+  .stage::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background:
+      radial-gradient(500px 360px at 56% 50%, var(--glow-1), transparent 72%),
+      radial-gradient(420px 310px at 44% 58%, var(--glow-2), transparent 70%),
+      radial-gradient(360px 280px at 52% 65%, var(--glow-3), transparent 70%);
+    pointer-events: none;
+  }
+
+  .scene-note {
+    position: absolute;
+    top: 18px;
+    left: 24px;
+    right: 24px;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .scene-note span {
+    font-size: 12px;
+    color: var(--text-2);
+    background: var(--pill-bg);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--pill-border);
+    padding: 5px 12px;
+    border-radius: 999px;
+  }
+
+  .center-col {
+    width: 100%;
+    max-width: 660px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .hero-title {
+    font-size: 30px;
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    color: var(--text-1);
+    margin-bottom: 24px;
+    text-align: center;
+    user-select: none;
+  }
+
+  /* 按需浮现胶囊槽 */
+  .context-slot {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    margin-bottom: 12px;
+    transition: all 0.2s ease;
+  }
+  .context-slot.empty {
+    margin-bottom: 0;
+    height: 0;
+    overflow: hidden;
+    opacity: 0;
+  }
+
+  .context-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 4px 6px 4px 13px;
+    background: var(--pill-bg);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid var(--pill-border);
+    border-radius: 999px;
+    box-shadow: var(--pill-shadow);
+    font-size: 12.5px;
+    color: var(--text-1);
+    max-width: 100%;
+  }
+  .context-pill.pending {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: var(--amber-text);
+  }
+  .pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    position: relative;
+  }
+  .pulse-dot.blue { background: var(--accent); }
+  .pulse-dot.blue::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0.35;
+    animation: pulse 1.5s ease-out infinite;
+  }
+  .pulse-dot.amber { background: #d97706; }
+  @keyframes pulse {
+    0% { transform: scale(0.8); opacity: 0.65; }
+    100% { transform: scale(2); opacity: 0; }
+  }
+  .pill-sep {
+    width: 1px;
+    height: 13px;
+    background: currentColor;
+    opacity: 0.16;
+  }
+  .pill-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pill-action:hover { background: var(--hover); }
+  .pill-action.primary-amber {
+    background: var(--amber-bg-strong);
+    color: var(--amber-text);
+    font-weight: 600;
+  }
+
+  /* 原生输入框 */
+  .composer {
+    position: relative;
+    width: 100%;
+    background: var(--composer-bg);
+    border-radius: 26px;
+    padding: 18px 18px 12px 20px;
+    box-shadow: var(--composer-shadow);
+    border: 1px solid var(--composer-border);
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .composer-placeholder {
+    font-size: 15px;
+    color: var(--text-2);
+    user-select: none;
+  }
+  .composer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .composer-left, .composer-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--hover); }
+
+  .footer-vsep {
+    width: 1px;
+    height: 14px;
+    background: var(--pill-border);
+    margin: 0 2px;
+  }
+
+  /* =========================================================
+     优雅用量微组件：嵌入式环形进度 + 等宽数字 + 悬停/点击详卡
+     ========================================================= */
+  .quota-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .quota-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px 0 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .quota-trigger:hover,
+  .quota-wrap.open .quota-trigger {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+  .quota-trigger.warn {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: var(--amber-text);
+  }
+  .quota-trigger.crit {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger-text);
+    font-weight: 600;
+  }
+
+  .quota-ring {
+    width: 15px;
+    height: 15px;
+    transform: rotate(-90deg);
+    flex-shrink: 0;
+  }
+  .quota-ring .track {
+    fill: none;
+    stroke: var(--track-bg);
+    stroke-width: 2.4;
+  }
+  .quota-ring .fill {
+    fill: none;
+    stroke: var(--text-1);
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    transition: stroke-dashoffset 0.35s ease, stroke 0.2s ease;
+  }
+  .quota-trigger.warn .quota-ring .fill { stroke: var(--amber); }
+  .quota-trigger.crit .quota-ring .fill { stroke: var(--danger); }
+
+  .quota-slash {
+    opacity: 0.35;
+    margin: 0 -1px;
+  }
+  .quota-week-sub {
+    opacity: 0.65;
+    font-size: 11.5px;
+  }
+
+  /* 悬停 / 点击展开的精致毛玻璃用量详情浮层 */
+  .quota-popover {
+    position: absolute;
+    bottom: calc(100% + 12px);
+    left: 0;
+    width: 272px;
+    padding: 14px 16px;
+    background: var(--popover-bg);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid var(--pill-border);
+    border-radius: 16px;
+    box-shadow: var(--popover-shadow);
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+    pointer-events: none;
+    transition: opacity 0.16s ease, transform 0.16s ease;
+    z-index: 50;
+  }
+  .quota-wrap:hover .quota-popover,
+  .quota-wrap.open .quota-popover {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+
+  .qp-block + .qp-block {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--pill-border);
+  }
+  .qp-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 7px;
+  }
+  .qp-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  .qp-pct {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-1);
+  }
+  .qp-pct.warn { color: var(--amber-text); }
+  .qp-pct.crit { color: var(--danger-text); }
+
+  .qp-bar {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--track-bg);
+    overflow: hidden;
+    margin-bottom: 6px;
+  }
+  .qp-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--text-1);
+    transition: width 0.35s ease, background 0.2s ease;
+  }
+  .qp-bar-fill.warn { background: var(--amber); }
+  .qp-bar-fill.crit { background: var(--danger); }
+
+  .qp-reset {
+    font-size: 11px;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 审批开关与模型按钮 */
+  .inline-approval {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .inline-approval:hover { background: var(--hover); color: var(--text-1); }
+  .inline-approval.auto {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: var(--amber-text);
+    font-weight: 600;
+  }
+
+  .inline-model {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--text-1);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .inline-model:hover { background: var(--hover); }
+
+  .native-end-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    background: transparent;
+    color: var(--text-2);
+  }
+  .native-end-btn:hover { background: var(--hover); }
+  .native-end-btn.is-stop {
+    background: var(--stop-bg);
+    color: var(--stop-fg);
+  }
+
+  .mode-switch {
+    margin-top: 16px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    color: var(--text-2);
+  }
+  .mode-switch span { padding: 6px 14px; border-radius: 999px; }
+  .mode-switch .active {
+    background: var(--composer-bg);
+    color: var(--text-1);
+    font-weight: 500;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.09);
+  }
+
+  /* 底部预览控制台 */
+  .controls {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 100;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 7px 12px;
+    background: rgba(24, 24, 27, 0.92);
+    backdrop-filter: blur(12px);
+    color: #f4f4f5;
+    border-radius: 16px;
+    font-size: 12px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.24);
+    max-width: calc(100vw - 24px);
+  }
+  .controls .grp { display: flex; align-items: center; gap: 3px; }
+  .controls .sep { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.18); }
+  .controls button {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.72);
+    font-family: inherit;
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .controls button:hover { color: #fff; }
+  .controls button.active {
+    background: #fff;
+    color: #18181b;
+    font-weight: 600;
+  }
+
+  @media (max-width: 720px) {
+    .sidebar { display: none; }
+  }
+</style>
+</head>
+<body>
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="spark"></span>
+      <span>Gemini</span>
+    </div>
+    <div class="nav-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span>New chat</span>
+    </div>
+    <div class="nav-item active">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <span>New task</span>
+      <span class="nav-badge">增强</span>
+    </div>
+    <div class="nav-section">最近</div>
+    <div class="nav-history">Windows-Bridge 连接问题修复</div>
+    <div class="nav-history">macOS 与 Windows 版差异分析</div>
+    <div class="nav-history">Gemini 桌面端工作台改造</div>
+  </aside>
+
+  <main class="stage">
+    <div class="scene-note"><span id="sceneNote"></span></div>
+
+    <div class="center-col">
+      <h1 class="hero-title">Let's cross something off your list</h1>
+
+      <!-- 按需浮现区 -->
+      <div id="contextSlot" class="context-slot empty"></div>
+
+      <!-- 原生输入框（左下融入微型用量环 + 右下融入审批开关） -->
+      <div class="composer">
+        <div class="composer-placeholder">Describe a task</div>
+        <div class="composer-footer">
+          <div class="composer-left">
+            <button type="button" class="icon-btn" title="添加附件">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button type="button" class="icon-btn" title="图片">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+            </button>
+
+            <span class="footer-vsep"></span>
+
+            <!-- 优雅用量微组件：悬停或点击展开完整周期与周限详情 -->
+            <div id="quotaWrap" class="quota-wrap">
+              <button type="button" id="quotaTrigger" class="quota-trigger" aria-label="查看用量详情"></button>
+              <div id="quotaPopover" class="quota-popover"></div>
+            </div>
+          </div>
+
+          <div class="composer-right">
+            <button type="button" id="approvalBtn" class="inline-approval" title="点击切换 手动确认 / 自动允许"></button>
+            <button type="button" class="inline-model">
+              <span>Hydrogen</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <button type="button" id="endBtn" class="native-end-btn"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mode-switch">
+        <span>Chat</span>
+        <span class="active">Task</span>
+      </div>
+    </div>
+  </main>
+
+  <div class="controls">
+    <div class="grp">
+      <button class="active" data-scene="idle">空闲</button>
+      <button data-scene="pending">待确认</button>
+      <button data-scene="running">执行中</button>
+      <button data-scene="auto">自动允许</button>
+    </div>
+    <div class="sep"></div>
+    <div class="grp">
+      <button class="active" data-quota="normal">用量 14% / 17%</button>
+      <button data-quota="warn">偏高 78% / 62%</button>
+      <button data-quota="crit">告急 94% / 88%</button>
+    </div>
+    <div class="sep"></div>
+    <div class="grp">
+      <button class="active" data-theme="light">浅色</button>
+      <button data-theme="dark">深色</button>
+    </div>
+  </div>
+
+<script>
+  const SCENES = {
+    idle: {
+      note: '平时 / 新会话：上方 0 占位；用量以内联微环融入输入框左下角，悬停或点击可看重置时间',
+      auto: false,
+      running: false,
+      pillHtml: ''
+    },
+    pending: {
+      note: '待确认状态：上方浮出琥珀定位胶囊，与输入框左下角的用量微环互不干扰',
+      auto: false,
+      running: true,
+      pillHtml: `
+        <div class="context-pill pending">
+          <span class="pulse-dot amber"></span>
+          <span><strong>待确认 1 项</strong> · 有操作等待你允许</span>
+          <button type="button" class="pill-action primary-amber">定位卡片 ↗</button>
+        </div>
+      `
+    },
+    running: {
+      note: '任务执行中：按需浮现任务详情与最新回复，右下角由原生停止键接管',
+      auto: false,
+      running: true,
+      pillHtml: `
+        <div class="context-pill">
+          <span class="pulse-dot blue"></span>
+          <span>正在执行任务</span>
+          <span class="pill-sep"></span>
+          <button type="button" class="pill-action">任务详情</button>
+          <button type="button" class="pill-action">最新回复 ↓</button>
+        </div>
+      `
+    },
+    auto: {
+      note: '自动允许开启：就地点亮输入框内审批胶囊，不额外增加顶部行高',
+      auto: true,
+      running: false,
+      pillHtml: ''
+    }
+  };
+
+  const QUOTAS = {
+    normal: { cur: 14, curReset: 'Resets at 16:17', week: 17, weekReset: 'Resets on 10 Dec at 22:17' },
+    warn:   { cur: 78, curReset: 'Resets at 16:17', week: 62, weekReset: 'Resets on 10 Dec at 22:17' },
+    crit:   { cur: 94, curReset: 'Resets at 16:17', week: 88, weekReset: 'Resets on 10 Dec at 22:17' }
+  };
+
+  let currentScene = 'idle';
+  let currentQuota = 'normal';
+  let isAuto = false;
+
+  function levelClass(pct) {
+    if (pct >= 90) return 'crit';
+    if (pct >= 75) return 'warn';
+    return '';
+  }
+
+  function renderQuota() {
+    const q = QUOTAS[currentQuota];
+    const maxPct = Math.max(q.cur, q.week);
+    const cls = levelClass(maxPct);
+    const curCls = levelClass(q.cur);
+    const weekCls = levelClass(q.week);
+    const circ = 2 * Math.PI * 5.6;
+    const offset = circ * (1 - q.cur / 100);
+
+    const trigger = document.getElementById('quotaTrigger');
+    trigger.className = `quota-trigger ${cls}`;
+    trigger.innerHTML = `
+      <svg class="quota-ring" viewBox="0 0 16 16" aria-hidden="true">
+        <circle class="track" cx="8" cy="8" r="5.6"/>
+        <circle class="fill" cx="8" cy="8" r="5.6" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>
+      </svg>
+      <span>${q.cur}%</span>
+      <span class="quota-slash">/</span>
+      <span class="quota-week-sub">${q.week}%</span>
+    `;
+
+    document.getElementById('quotaPopover').innerHTML = `
+      <div class="qp-block">
+        <div class="qp-head">
+          <span class="qp-title">Current usage</span>
+          <span class="qp-pct ${curCls}">${q.cur}% used</span>
+        </div>
+        <div class="qp-bar"><div class="qp-bar-fill ${curCls}" style="width:${q.cur}%"></div></div>
+        <div class="qp-reset">${q.curReset}</div>
+      </div>
+      <div class="qp-block">
+        <div class="qp-head">
+          <span class="qp-title">Weekly limit</span>
+          <span class="qp-pct ${weekCls}">${q.week}% used</span>
+        </div>
+        <div class="qp-bar"><div class="qp-bar-fill ${weekCls}" style="width:${q.week}%"></div></div>
+        <div class="qp-reset">${q.weekReset}</div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const s = SCENES[currentScene];
+    document.getElementById('sceneNote').textContent = s.note;
+
+    const slot = document.getElementById('contextSlot');
+    if (s.pillHtml) {
+      slot.innerHTML = s.pillHtml;
+      slot.classList.remove('empty');
+    } else {
+      slot.innerHTML = '';
+      slot.classList.add('empty');
+    }
+
+    const approvalBtn = document.getElementById('approvalBtn');
+    approvalBtn.classList.toggle('auto', isAuto);
+    approvalBtn.setAttribute('role', 'switch');
+    approvalBtn.setAttribute('aria-label', '自动允许');
+    approvalBtn.setAttribute('aria-checked', String(isAuto));
+    approvalBtn.innerHTML = isAuto
+      ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span>自动允许</span><span class="approval-track" aria-hidden="true"></span>`
+      : `<span>手动确认</span><span class="approval-track" aria-hidden="true"></span>`;
+
+    const endBtn = document.getElementById('endBtn');
+    endBtn.classList.toggle('is-stop', s.running);
+    endBtn.title = s.running ? '原生停止生成按钮' : '语音输入';
+    endBtn.innerHTML = s.running
+      ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>`
+      : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`;
+
+    renderQuota();
+  }
+
+  document.getElementById('approvalBtn').addEventListener('click', () => {
+    isAuto = !isAuto;
+    render();
+  });
+
+  document.getElementById('quotaTrigger').addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('quotaWrap').classList.toggle('open');
+  });
+  document.addEventListener('click', () => {
+    document.getElementById('quotaWrap').classList.remove('open');
+  });
+
+  document.querySelectorAll('[data-scene]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-scene]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentScene = btn.dataset.scene;
+      isAuto = SCENES[currentScene].auto;
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-quota]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-quota]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentQuota = btn.dataset.quota;
+      renderQuota();
+    });
+  });
+
+  document.querySelectorAll('[data-theme]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-theme]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.body.classList.toggle('dark', btn.dataset.theme === 'dark');
+    });
+  });
+
+  render();
+</script>
+</body>
+</html>

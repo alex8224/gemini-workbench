@@ -1,0 +1,337 @@
+const std = @import("std");
+const w = @import("zig_win.zig");
+const adapter = @import("zig_adapter.zig");
+const cdp = @import("zig_cdp.zig");
+const c = w.c;
+const a = w.a;
+const script = @embedFile("auto_allow.js") ++ "\n;\n" ++ @embedFile("ui_workbench_v2.js");
+const dispose_script = "window.__geminiWorkbenchV1?.dispose?.();window.__geminiAutoAllowV1?.dispose?.();";
+var stopping: std.atomic.Value(bool) = .init(false);
+fn control(kind: c.DWORD) callconv(.c) c.BOOL {
+    if (kind == c.CTRL_C_EVENT or kind == c.CTRL_BREAK_EVENT or kind == c.CTRL_CLOSE_EVENT) {
+        stopping.store(true, .release);
+        return 1;
+    }
+    return 0;
+}
+const Journal = struct {
+    dir: []u8,
+    log: []u8,
+    fn init(home: []const u8) !Journal {
+        const dir = try w.join(home, "state");
+        try w.mkdir(dir);
+        const logs = try w.join(dir, "logs");
+        defer a.free(logs);
+        try w.mkdir(logs);
+        const es = try w.list(logs);
+        defer w.freeList(es);
+        var count: usize = 0;
+        for (es) |e| {
+            if (!e.directory and std.mem.startsWith(u8, e.name, "zig-") and std.mem.endsWith(u8, e.name, ".jsonl")) count += 1;
+        }
+        if (count >= 10) {
+            // Remove only old native-launcher logs, never profile/application data.
+            var names: std.ArrayList([]const u8) = .empty;
+            defer names.deinit(a);
+            for (es) |e| {
+                if (!e.directory and std.mem.startsWith(u8, e.name, "zig-") and std.mem.endsWith(u8, e.name, ".jsonl")) try names.append(a, e.name);
+            }
+            std.mem.sort([]const u8, names.items, {}, struct {
+                fn less(_: void, x: []const u8, y: []const u8) bool {
+                    return std.mem.lessThan(u8, x, y);
+                }
+            }.less);
+            for (names.items[0 .. count - 9]) |n| {
+                const path = try w.join(logs, n);
+                defer a.free(path);
+                const wide = try w.wide(path);
+                defer a.free(wide);
+                if (c.DeleteFileW(wide) == 0) return error.LogRotationFailed;
+            }
+        }
+        var ft: c.FILETIME = undefined;
+        c.GetSystemTimeAsFileTime(&ft);
+        const ticks = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        const log = try std.fmt.allocPrint(a, "{s}\\zig-{d}-{d}.jsonl", .{ logs, ticks, c.GetCurrentProcessId() });
+        return .{ .dir = dir, .log = log };
+    }
+    fn deinit(self: Journal) void {
+        a.free(self.dir);
+        a.free(self.log);
+    }
+    fn event(self: Journal, event_name: []const u8, detail: []const u8) !void {
+        var ft: c.FILETIME = undefined;
+        c.GetSystemTimeAsFileTime(&ft);
+        const ticks = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        const record = try cdp.encode(.{ .schema = 1, .time_filetime = ticks, .engine = "zig", .version = "1.24.1", .event = event_name, .detail = detail });
+        defer a.free(record);
+        const lw = try w.wide(self.log);
+        defer a.free(lw);
+        const h = c.CreateFileW(lw, c.FILE_APPEND_DATA, c.FILE_SHARE_READ, null, c.OPEN_ALWAYS, c.FILE_ATTRIBUTE_NORMAL, null);
+        if (h == c.INVALID_HANDLE_VALUE) return error.LogOpenFailed;
+        defer _ = c.CloseHandle(h);
+        try w.writeHandle(h, record);
+        try w.writeHandle(h, "\n");
+        const temp = try w.join(self.dir, "status-zig.tmp");
+        defer a.free(temp);
+        const target = try w.join(self.dir, "status-zig.json");
+        defer a.free(target);
+        try w.write(temp, record);
+        try w.move(temp, target, true);
+        const line = try std.fmt.allocPrint(a, "[Gemini Zig] {s}: {s}\n", .{ event_name, detail });
+        defer a.free(line);
+        w.output(line);
+    }
+};
+const Session = struct {
+    id: []u8,
+    socket: cdp.Socket,
+    registration: []u8,
+    state: ?[]u8 = null,
+    fn install(http: cdp.Http, id: []const u8, url: []const u8) !Session {
+        var socket = try http.websocket(url);
+        errdefer socket.close();
+        const enabled = try socket.call("Page.enable", .{ .enableFileChooserOpenedEvent = false });
+        enabled.deinit();
+        const registration = try socket.call("Page.addScriptToEvaluateOnNewDocument", .{ .source = script });
+        defer registration.deinit();
+        const rid = cdp.text(cdp.field(cdp.field(registration.value, "result") orelse return error.InvalidCdpResult, "identifier") orelse return error.InvalidCdpResult) orelse return error.InvalidCdpResult;
+        const copied = try a.dupe(u8, rid);
+        errdefer a.free(copied);
+        const expression = dispose_script ++ "\n" ++ script;
+        const evaluated = try socket.eval(expression);
+        evaluated.deinit();
+        return .{ .id = try a.dupe(u8, id), .socket = socket, .registration = copied };
+    }
+    fn dispose(self: *Session) void {
+        if (self.socket.eval(dispose_script)) |r| r.deinit() else |_| {}
+        if (self.socket.call("Page.removeScriptToEvaluateOnNewDocument", .{ .identifier = self.registration })) |r| r.deinit() else |_| {}
+        self.socket.close();
+        a.free(self.id);
+        a.free(self.registration);
+        if (self.state) |s| a.free(s);
+    }
+    fn poll(self: *Session, journal: Journal) !void {
+        const expression = "(()=>({mode:window.__geminiAutoAllowV1?.mode||'missing',panel:!!document.getElementById('gemini-auto-allow-control-v1'),model:!!document.querySelector('[data-test-id=\"bard-mode-menu-button\"]')}))()";
+        const parsed = try self.socket.eval(expression);
+        defer parsed.deinit();
+        const result = cdp.field(parsed.value, "result") orelse return error.InvalidCdpResult;
+        const remote = cdp.field(result, "result") orelse return error.InvalidCdpResult;
+        const value = cdp.field(remote, "value") orelse return error.InvalidCdpResult;
+        const mode = cdp.text(cdp.field(value, "mode") orelse .null) orelse "missing";
+        const safe_mode = if (std.mem.eql(u8, mode, "auto")) "auto" else if (std.mem.eql(u8, mode, "manual")) "manual" else "missing";
+        const panel = cdp.field(value, "panel") orelse .null;
+        const model = cdp.field(value, "model") orelse .null;
+        const state = try std.fmt.allocPrint(a, "mode={s} panel={s} model={s}", .{ safe_mode, if (panel == .bool and panel.bool) "ready" else "waiting", if (model == .bool and model.bool) "found" else "missing" });
+        if (self.state == null or !std.mem.eql(u8, self.state.?, state)) {
+            try journal.event("page_state", state);
+            if (self.state) |s| a.free(s);
+            self.state = state;
+        } else a.free(state);
+    }
+};
+fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool) !void {
+    if (original) try adapter.identifyMode(source, true) else try adapter.identifyMode(source, try adapter.originalPatched(source));
+    try journal.event("source_verified", if (original) "1.24.1 x64; patched original mode" else "1.24.1 x64; verified source, isolated copy mode");
+    const destpath = try w.join(home, "app-1.24.1");
+    defer a.free(destpath);
+    if (check) {
+        if (!original and try w.attrs(destpath) != null) try adapter.validate(source, destpath, "");
+        try journal.event("check_complete", "supported build; existing copy verified if present");
+        return;
+    }
+    if (patch_test) {
+        try adapter.testPatch(source, home);
+        try journal.event("patch_test_passed", "temporary full copy matched pinned output hashes; removed");
+        return;
+    }
+    const destination = if (original) try a.dupe(u8, source) else try adapter.prepare(source, home);
+    defer a.free(destination);
+    try journal.event("application_verified", if (original) "patched original; signature may be invalidated" else "isolated copy ready; signature may be invalidated by patched resource");
+    if (prepare_only) return;
+    // Share the legacy loader's loopback guard, so Python and Zig cannot compete.
+    var wsadata: c.WSADATA = undefined;
+    if (c.WSAStartup(0x202, &wsadata) != 0) return error.WinsockInitFailed;
+    defer _ = c.WSACleanup();
+    const guard = c.socket(c.AF_INET, c.SOCK_STREAM, c.IPPROTO_TCP);
+    if (guard == c.INVALID_SOCKET) return error.InstanceGuardFailed;
+    defer _ = c.closesocket(guard);
+    var exclusive: c.INT = 1;
+    if (c.setsockopt(guard, c.SOL_SOCKET, c.SO_EXCLUSIVEADDRUSE, @ptrCast(&exclusive), @sizeOf(c.INT)) != 0) return error.InstanceGuardFailed;
+    var address = std.mem.zeroes(c.sockaddr_in);
+    address.sin_family = c.AF_INET;
+    address.sin_port = c.htons(19222);
+    address.sin_addr.S_un.S_addr = 0x0100007f;
+    if (c.bind(guard, @ptrCast(&address), @sizeOf(c.sockaddr_in)) != 0) return error.LoaderAlreadyRunning;
+    const profile_storage = if (default_profile) null else try w.join(home, if (original) "original-debug-profile" else "profile");
+    defer if (profile_storage) |p| a.free(p);
+    const profile: ?[]const u8 = profile_storage;
+    if (profile) |p| try w.mkdir(p);
+    const exe = try w.join(destination, "Gemini.exe");
+    defer a.free(exe);
+    var owner = try w.listener(exe, profile);
+    if (owner == null) {
+        // Do not forward the CDP arguments into an existing single-instance app.
+        try w.ensureStopped(exe);
+        try w.start(exe, profile);
+        for (0..20) |_| {
+            if (stopping.load(.acquire)) return;
+            c.Sleep(1000);
+            owner = try w.listener(exe, profile);
+            if (owner != null) break;
+        }
+        if (owner == null) return error.CdpStartTimeout;
+    }
+    try journal.event("cdp_ready", if (default_profile) "127.0.0.1:9222; original executable; no user-data-dir override; real account session exposed locally" else "127.0.0.1:9222; executable, separate profile and startup arguments verified");
+    const http = try cdp.Http.init();
+    defer http.deinit();
+    var sessions: std.ArrayList(Session) = .empty;
+    defer {
+        for (sessions.items) |*session| session.dispose();
+        sessions.deinit(a);
+        journal.event("helper_stopped", "manual controls removed; Gemini stays open") catch {};
+    }
+    const start = c.GetTickCount64();
+    var ever_loaded = false;
+    w.output("Keep this window open. Ctrl+C unloads the helper. Default mode is manual.\n");
+    while (!stopping.load(.acquire) and (seconds == 0 or c.GetTickCount64() - start < seconds * 1000)) {
+        const current = try w.listener(exe, profile);
+        if (current == null or current.? != owner.?) return error.CdpOwnerChanged;
+        const raw = try http.get();
+        defer a.free(raw);
+        const parsed = try std.json.parseFromSlice(cdp.Json, a, raw, .{});
+        defer parsed.deinit();
+        if (parsed.value != .array) return error.InvalidTargetList;
+        for (parsed.value.array.items) |target| {
+            const kind = cdp.text(cdp.field(target, "type") orelse .null) orelse continue;
+            if (!std.mem.eql(u8, kind, "page")) continue;
+            const url = cdp.text(cdp.field(target, "url") orelse .null) orelse continue;
+            if (!cdp.allowed(url)) continue;
+            const id = cdp.text(cdp.field(target, "id") orelse .null) orelse continue;
+            var found = false;
+            for (sessions.items) |s| {
+                if (std.mem.eql(u8, s.id, id)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                if (sessions.items.len >= 16) return error.TooManyPages;
+                const endpoint = cdp.text(cdp.field(target, "webSocketDebuggerUrl") orelse .null) orelse continue;
+                var session = Session.install(http, id, endpoint) catch |err| {
+                    try journal.event("attach_failed", @errorName(err));
+                    continue;
+                };
+                sessions.append(a, session) catch |err| {
+                    session.dispose();
+                    return err;
+                };
+                try journal.event("helper_loaded", "manual mode; automatic approval requires explicit user selection");
+                ever_loaded = true;
+            }
+        }
+        var index: usize = 0;
+        while (index < sessions.items.len) {
+            sessions.items[index].poll(journal) catch |err| {
+                try journal.event("session_lost", @errorName(err));
+                sessions.items[index].dispose();
+                _ = sessions.swapRemove(index);
+                continue;
+            };
+            index += 1;
+        }
+        if (sessions.items.len == 0) try journal.event("waiting_for_page", "open Gemini page in isolated copy");
+        for (0..10) |_| {
+            if (stopping.load(.acquire)) break;
+            c.Sleep(100);
+        }
+    }
+    if (seconds != 0 and !ever_loaded) return error.NoGeminiPageAttached;
+}
+pub fn main() void {
+    _ = c.SetConsoleOutputCP(65001);
+    mainFallible() catch |err| {
+        const line = std.fmt.allocPrint(a, "[Gemini Zig] FAILED: {s}\nSee state/status-zig.json and original-transaction.json. Use --restore-original for an interrupted original patch.\n", .{@errorName(err)}) catch return;
+        defer a.free(line);
+        w.output(line);
+        c.ExitProcess(1);
+    };
+}
+fn mainFallible() !void {
+    const home = try w.exeDir();
+    defer a.free(home);
+    const root = home[0 .. std.mem.lastIndexOfScalar(u8, home, '\\') orelse return error.InvalidLayout];
+    var argc: c.INT = 0;
+    const argv = c.CommandLineToArgvW(c.GetCommandLineW(), &argc);
+    if (argv == null) return error.ArgumentsFailed;
+    defer _ = c.LocalFree(@ptrCast(argv));
+    var check = false;
+    var prepare_only = false;
+    var patch_test = false;
+    var original = false;
+    var default_profile = false;
+    var patch_original = false;
+    var restore_original = false;
+    var original_test = false;
+    var seconds: u64 = 0;
+    var explicit: ?[]u8 = null;
+    defer if (explicit) |s| a.free(s);
+    var i: usize = 1;
+    while (i < argc) : (i += 1) {
+        const arg = try w.utf8(std.mem.span(argv[i]));
+        defer a.free(arg);
+        if (std.mem.eql(u8, arg, "--default-profile")) default_profile = true else if (std.mem.eql(u8, arg, "--original")) original = true else if (std.mem.eql(u8, arg, "--patch-original")) patch_original = true else if (std.mem.eql(u8, arg, "--restore-original")) restore_original = true else if (std.mem.eql(u8, arg, "--original-test")) original_test = true else if (std.mem.eql(u8, arg, "--check")) check = true else if (std.mem.eql(u8, arg, "--prepare")) prepare_only = true else if (std.mem.eql(u8, arg, "--patch-test")) patch_test = true else if (std.mem.eql(u8, arg, "--verify-seconds")) {
+            i += 1;
+            if (i >= argc) return error.InvalidArguments;
+            const s = try w.utf8(std.mem.span(argv[i]));
+            defer a.free(s);
+            seconds = try std.fmt.parseInt(u64, s, 10);
+            if (seconds > 86400) return error.InvalidArguments;
+        } else if (std.mem.eql(u8, arg, "--source")) {
+            i += 1;
+            if (i >= argc or explicit != null) return error.InvalidArguments;
+            explicit = try w.utf8(std.mem.span(argv[i]));
+        } else if (std.mem.eql(u8, arg, "--help")) {
+            w.output("Gemini Enhanced native Zig launcher\nNo Python/Node/PowerShell needed.\nOptions: --check --prepare --source app-1.24.1 --verify-seconds N --patch-test\nOriginal: --patch-original, --original (separate profile), --original --default-profile (existing login; exposes real account to local CDP), --restore-original, --original-test\nClose original Gemini before patch/restore. Existing shortcuts do NOT auto-load the helper.\n");
+            return;
+        } else return error.InvalidArguments;
+    }
+    if (@as(u32, @intFromBool(check)) + @as(u32, @intFromBool(prepare_only)) + @as(u32, @intFromBool(patch_test)) > 1) return error.InvalidArguments;
+    const operations = @as(u32, @intFromBool(patch_original)) + @as(u32, @intFromBool(restore_original)) + @as(u32, @intFromBool(original_test));
+    if (operations > 1 or (operations != 0 and (original or check or prepare_only or patch_test or seconds != 0)) or (original and patch_test)) return error.InvalidArguments;
+    if (default_profile and (!original or operations != 0 or prepare_only or patch_test)) return error.InvalidArguments;
+    if (default_profile) w.output("WARNING: using the original default profile and existing login. Local CDP has powerful access to your real account session. Ctrl+C unloads the helper but does NOT close CDP; exit Gemini to close port 9222.\n");
+    const mutex = c.CreateMutexW(null, 1, std.unicode.utf8ToUtf16LeStringLiteral("Local\\GeminiEnhancedZigLauncherV1"));
+    if (mutex == null) return error.InstanceGuardFailed;
+    defer _ = c.CloseHandle(mutex);
+    if (c.GetLastError() == c.ERROR_ALREADY_EXISTS) return error.LauncherAlreadyRunning;
+    const journal = try Journal.init(home);
+    defer journal.deinit();
+    const source = try adapter.sourceDir(root, explicit);
+    defer a.free(source);
+    if (c.SetConsoleCtrlHandler(control, 1) == 0) return error.ConsoleHandlerFailed;
+    defer _ = c.SetConsoleCtrlHandler(control, 0);
+    if (patch_original or restore_original) {
+        adapter.originalPatch(source, home, restore_original) catch |err| {
+            journal.event("original_operation_failed", @errorName(err)) catch {};
+            return err;
+        };
+        try journal.event(if (restore_original) "original_restored" else "original_patched", "backup verified; both output files match pinned hashes; no account data changed");
+        return;
+    }
+    if (original_test) {
+        try adapter.identify(source);
+        try adapter.testOriginal(source, home);
+        try journal.event("original_test_passed", "temporary patch, idempotency, restore and mixed-state crash recovery passed");
+        return;
+    }
+    run(home, source, check, prepare_only, patch_test, seconds, journal, original, default_profile) catch |err| {
+        journal.event("failed", @errorName(err)) catch {};
+        return err;
+    };
+}
+test {
+    _ = @import("zig_win.zig");
+    _ = @import("zig_adapter.zig");
+    _ = @import("zig_cdp.zig");
+}

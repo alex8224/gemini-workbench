@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "adapters": {
+    "1.24.1": {
+      "arch": "x64",
+      "source": {
+        "Gemini.exe": "3c088195ed36b58d30c75a80ff443ac0800cdadbcc3d44b9fb6284f96fe3fd8e",
+        "resources/app.asar": "7e8a8ff5a3109d6da6220480b545f9f12ea61102ae189e93b65b0cf917e10e0b"
+      },
+      "patched": {
+        "Gemini.exe": "4c0d2cc68a57afa5c5bdf670b34d7c887e16d2f56714e7c2c8cf65284e52746d",
+        "resources/app.asar": "99706fd8ecb90c13f5811a87004ee5487c48aca7b63ee01efbb5d19f1891bab3"
+      }
+    }
+  }
+}
