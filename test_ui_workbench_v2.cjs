@@ -121,7 +121,7 @@ async function navigate(h, pathname, search = '') {
 
 test('V2 idle has no repeated model/depth/approval buttons and is zero-height by CSS', async () => {
   const {h, host, root} = await setup();
-  assert.equal(h.api.version, '2.1.0');
+  assert.equal(h.api.version, '2.2.0');
   assert.equal(h.api.state, 'idle');
   assert.equal(host.getAttribute('data-state'), 'idle');
   assert.equal(root.querySelector('.slot').hidden, true);
@@ -242,7 +242,7 @@ test('V2 styling follows tokens and does not fake unconnected quota', async () =
   assert.match(source, /light-dark\(/);
   assert.match(source, /prefers-contrast:more/);
   assert.match(source, /prefers-reduced-motion:reduce/);
-  assert.doesNotMatch(source, /dashed|1px solid currentColor|fetch\(|XMLHttpRequest|localStorage|sessionStorage|console\./);
+  assert.doesNotMatch(source, /dashed|1px solid currentColor|XMLHttpRequest|localStorage|sessionStorage|console\./);
 });
 
 test('idle refresh does not produce self-feeding mutations or native clicks', async () => {
@@ -485,14 +485,16 @@ test('the quota usage link is only followed for trusted clicks', async () => {
   assert.equal(real.defaultPrevented, false, 'trusted navigation is left to the native router');
 });
 
-test('the snapshot source is read-only: no fetch, storage or page clicks', async () => {
+test('the quota sources are strictly read-only: same-origin GET /usage only, no storage or page clicks', async () => {
   const {h} = await withUsage();
   assert.equal(h.document.clicks.length, 0);
   assert.equal(h.document.focusCalls.length, 0);
   assert.equal(h.document.scrollCalls.length, 0);
   assert.match(source, /native-usage-page-snapshot/);
+  assert.match(source, /same-origin-usage-ssr/);
+  assert.match(source, /method:\s*'GET',\s*credentials:\s*'same-origin'/);
   assert.doesNotMatch(source, /document\.cookie|localStorage|sessionStorage|indexedDB|Authorization/);
-  assert.doesNotMatch(source, /fetch\(|XMLHttpRequest|WebSocket|sendBeacon/);
+  assert.doesNotMatch(source, /XMLHttpRequest|WebSocket|sendBeacon|method:\s*['"]POST/i);
 });
 
 test('dispose removes the quota pill, closes the popover and drops the snapshot', async () => {
@@ -508,4 +510,135 @@ test('dispose removes the quota pill, closes the popover and drops the snapshot'
   assert.equal(quotaHost(h), null, 'nothing is remounted after dispose');
   assert.equal(h.document.clicks.length, 0);
   assert.equal(h.clock.pendingIntervals, 0);
+});
+
+
+// ---------------------------------------------------------------------------
+// V2.2.0: Same-origin read-only GET /usage SSR auto-fetch + polish
+// ---------------------------------------------------------------------------
+
+function makeSsrUsageHtml({fiveHourly = 0.28, weekly = 0.17583854,
+  fiveReset = '2026-12-08T08:17:56.662966Z', weeklyReset = '2026-12-10T14:17:56.663034Z', escaped = true} = {}) {
+  const payload = JSON.stringify({
+    usage_limits: {
+      rpcs: {
+        getUsageInfo: {
+          subscriptionTier: 'TIER1',
+          pools: [
+            {poolType: 'GXU_WEEKLY', percentageUsed: weekly, gxu: {windowRefreshesAt: weeklyReset}},
+            {poolType: 'GXU_FIVE_HOURLY', percentageUsed: fiveHourly, gxu: {windowRefreshesAt: fiveReset}},
+          ]
+        }
+      }
+    }
+  });
+  return escaped
+    ? `<script>AF_data="${payload.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}";</script>`
+    : `<script>window.__DATA=${payload};</script>`;
+}
+
+test('auto-fetches same-origin GET /usage SSR on chat page without visiting /usage', async () => {
+  const h = makeHarness();
+  const shell = makeShell(h);
+  attachQuotaAnchor(h, shell);
+  h.context.Date = class extends Date { static now() { return h.clock.now; } };
+  const calls = [];
+  h.context.fetch = async (url, opts) => {
+    calls.push({url, opts});
+    return {ok: true, status: 200, text: async () => makeSsrUsageHtml()};
+  };
+  h.setRoute('/u/2/app/chat123');
+  h.load();
+  await h.clock.advance(800);
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/u/2/usage');
+  assert.equal(calls[0].opts.method, 'GET');
+  assert.equal(calls[0].opts.credentials, 'same-origin');
+  assert.equal(h.api.quotaSource, 'same-origin-usage-ssr');
+  const parts = quotaParts(h);
+  assert.equal(parts.cur.textContent, '28%');
+  assert.equal(parts.week.textContent, '17%', 'uses Math.floor matching native 0.17583854 -> 17%');
+  assert.match(parts.card.textContent, /来源：同源 Usage limits/);
+  assert.match(parts.current.reset.textContent, /^Resets (at|on) /);
+  assert.match(parts.weekly.reset.textContent, /^Resets (at|on) /);
+});
+
+test('failed or malformed /usage SSR fetch never fabricates numbers', async () => {
+  for (const resp of [
+    {ok: false, status: 500, text: async () => ''},
+    {ok: true, status: 200, text: async () => '<html>no quota here</html>'},
+    {ok: true, status: 200, text: async () => makeSsrUsageHtml({fiveHourly: 1.5})},
+  ]) {
+    const h = makeHarness();
+    const shell = makeShell(h);
+    attachQuotaAnchor(h, shell);
+    h.context.fetch = async () => resp;
+    h.load();
+    await h.clock.advance(800);
+    await new Promise(r => setImmediate(r));
+    assert.equal(h.api.quotaSource, 'unavailable');
+    assert.equal(quotaHost(h), null);
+  }
+});
+
+test('auto-refreshes usage after generation finishes and manual refresh requires trusted click', async () => {
+  const h = makeHarness();
+  const shell = makeShell(h);
+  attachQuotaAnchor(h, shell);
+  h.context.Date = class extends Date { static now() { return h.clock.now; } };
+  let pct = 0.20;
+  let fetchCount = 0;
+  h.context.fetch = async () => {
+    fetchCount += 1;
+    return {ok: true, status: 200, text: async () => makeSsrUsageHtml({fiveHourly: pct, weekly: 0.17})};
+  };
+  const stop = makeStop(h, shell);
+  h.load();
+  await h.clock.advance(800);
+  await new Promise(r => setImmediate(r));
+  assert.equal(fetchCount, 1);
+  assert.equal(quotaParts(h).cur.textContent, '20%');
+
+  // Finish generation after throttle window -> auto refresh
+  pct = 0.25;
+  await h.clock.advance(35000);
+  stop.remove();
+  await h.clock.advance(2500);
+  await new Promise(r => setImmediate(r));
+  assert.equal(fetchCount, 2);
+  assert.equal(quotaParts(h).cur.textContent, '25%');
+
+  // Manual refresh button: untrusted ignored, trusted refreshes after 5s debounce
+  const refreshBtn = quotaParts(h).card.querySelector('[data-action="quota-refresh"]');
+  assert.ok(refreshBtn);
+  pct = 0.30;
+  await h.clock.advance(6000);
+  refreshBtn.dispatchEvent(new FakeEvent('click', {isTrusted: false}));
+  await Promise.resolve();
+  assert.equal(fetchCount, 2, 'untrusted click never fetches');
+  refreshBtn.dispatchEvent(new FakeEvent('click', {isTrusted: true}));
+  await new Promise(r => setImmediate(r));
+  assert.equal(fetchCount, 3);
+  assert.equal(quotaParts(h).cur.textContent, '30%');
+});
+
+test('dispose aborts in-flight usage fetch and ignores late responses', async () => {
+  const h = makeHarness();
+  const shell = makeShell(h);
+  attachQuotaAnchor(h, shell);
+  let aborted = false;
+  let resolveText;
+  h.context.AbortController = class {
+    constructor() { this.signal = {aborted: false}; }
+    abort() { this.signal.aborted = true; aborted = true; }
+  };
+  h.context.fetch = async () => ({ok: true, status: 200, text: () => new Promise(r => { resolveText = r; })});
+  h.load();
+  await h.clock.advance(800);
+  h.api.dispose();
+  assert.equal(aborted, true, 'dispose aborts in-flight fetch');
+  if (resolveText) resolveText(makeSsrUsageHtml());
+  await new Promise(r => setImmediate(r));
+  assert.equal(quotaHost(h), null);
 });

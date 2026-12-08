@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const VERSION = '2.1.0';
+  const VERSION = '2.2.0';
   if (location.origin !== 'https://gemini.google.com' || window.top !== window) return;
   const previous = window.__geminiWorkbenchV1;
   if (previous?.version === VERSION) return;
@@ -13,6 +13,7 @@
   const RESPONSE = 'model-response';
   const PLAN = 'button.remy-plan-pill';
   const BOTTOM = 'button[aria-label="Scroll to bottom"]';
+  const SCROLL_OPTS = {capture: true, passive: true};
   const CSS = `
     :host{display:block;min-width:0;max-width:100%;box-sizing:border-box;
       font:500 12.5px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -25,6 +26,7 @@
       border:1px solid light-dark(rgba(15,23,42,.08),rgba(255,255,255,.10));
       backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%);
       box-shadow:0 4px 18px light-dark(rgba(79,70,229,.08),rgba(0,0,0,.36))}
+    :host([data-state="history"]) .pill{padding:4px 6px}
     :host([data-state="pending"]) .pill{background:light-dark(rgba(245,158,11,.14),rgba(251,191,36,.15));
       border-color:light-dark(rgba(217,119,6,.30),rgba(251,191,36,.34));color:light-dark(#92400e,#fcd34d)}
     .dot{display:block;flex:0 0 7px;width:7px;height:7px;border-radius:50%;background:light-dark(#1a73e8,#8ab4f8)}
@@ -32,6 +34,7 @@
     :host([data-state="busy"]) .dot{animation:breathe 1.5s ease-in-out infinite}
     @keyframes breathe{50%{box-shadow:0 0 0 3px light-dark(rgba(26,115,232,.15),rgba(138,180,248,.18))}}
     .summary{white-space:nowrap;min-width:0}.detail{font-weight:400;opacity:.85}
+    .sep{display:block;flex:0 0 1px;width:1px;height:14px;background:light-dark(rgba(15,23,42,.10),rgba(255,255,255,.14))}
     button{font:500 12px/1.4 system-ui;color:inherit;border:0;background:transparent;
       border-radius:999px;padding:5px 10px;min-height:28px;cursor:pointer;white-space:nowrap;flex:0 0 auto}
     button:hover{background:light-dark(rgba(15,23,42,.055),rgba(255,255,255,.07))}
@@ -56,9 +59,10 @@
   `;
   let disposed = false, host = null, navHost = null, navLink = null, ui = null;
   let observer = null, timer = null, interval = null, api = null;
-  let state = 'idle';
+  let state = 'idle', wasBusy = false;
   let quota = null, quotaHost = null, quotaUI = null, quotaSignature = '', quotaScope = '', popTimer = null;
   let blockedQuotaMarker = null;
+  let quotaController = null, quotaFetchTimer = null, lastQuotaAttempt = 0, quotaInFlight = false;
 
   // Visibility does not imply viewport intersection: offscreen confirmation cards
   // must still be discoverable. Descendants may restore pointer-events to auto.
@@ -76,22 +80,26 @@
       (!node.disabled && !node.matches(':disabled') && getComputedStyle(node).pointerEvents !== 'none'));
   }
 
-  // Snapshot only: no network interception, credentials, storage or background RPCs.
-  // Names and rounding were verified against the native Usage page's GXU pools.
+  // Same-origin read-only GET /usage SSR parser + native Usage page DOM fallback.
+  // No credentials read, no storage writes, no cross-origin requests.
   const QUOTA_TTL = 5 * 60 * 1000;
+  const QUOTA_FETCH_TTL = 15 * 60 * 1000;
+  const QUOTA_REFRESH_INTERVAL = 4 * 60 * 1000;
+  const QUOTA_AUTO_MIN_GAP = 30 * 1000;
+  const QUOTA_MANUAL_MIN_GAP = 5 * 1000;
   const QUOTA_CSS = `
     :host{display:inline-flex;align-items:center;flex:0 0 auto;min-width:0;pointer-events:auto;
       font:500 12px system-ui;color:light-dark(#5f6368,#a8abb2)}
     .divider{height:14px;width:1px;background:light-dark(rgba(15,23,42,.08),rgba(255,255,255,.10));margin:0 4px}
-    button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 8px;border:1px solid transparent;
+    button.trigger{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 8px;border:1px solid transparent;
       border-radius:999px;font:inherit;font-variant-numeric:tabular-nums;background:transparent;color:inherit;cursor:pointer;white-space:nowrap}
-    button:hover{background:light-dark(rgba(15,23,42,.055),rgba(255,255,255,.07))}
+    button.trigger:hover{background:light-dark(rgba(15,23,42,.055),rgba(255,255,255,.07))}
     button:focus-visible{outline:2px solid light-dark(#1a73e8,#8ab4f8);outline-offset:1px}
     .weekly{opacity:.65}.slash{opacity:.35}.ring{width:15px;height:15px;flex:0 0 15px;transform:rotate(-90deg)}
     .track{fill:none;stroke:light-dark(rgba(15,23,42,.08),rgba(255,255,255,.10));stroke-width:2.4}
     .fill{fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round}
-    :host([data-level="warn"]) button{color:light-dark(#92400e,#fcd34d);background:light-dark(rgba(245,158,11,.14),rgba(251,191,36,.15));border-color:light-dark(rgba(217,119,6,.30),rgba(251,191,36,.34))}
-    :host([data-level="crit"]) button{color:light-dark(#b91c1c,#fca5a5);background:light-dark(rgba(220,38,38,.11),rgba(248,113,113,.16));border-color:light-dark(rgba(220,38,38,.26),rgba(248,113,113,.32))}
+    :host([data-level="warn"]) button.trigger{color:light-dark(#92400e,#fcd34d);background:light-dark(rgba(245,158,11,.14),rgba(251,191,36,.15));border-color:light-dark(rgba(217,119,6,.30),rgba(251,191,36,.34))}
+    :host([data-level="crit"]) button.trigger{color:light-dark(#b91c1c,#fca5a5);background:light-dark(rgba(220,38,38,.11),rgba(248,113,113,.16));border-color:light-dark(rgba(220,38,38,.26),rgba(248,113,113,.32))}
     .card{position:fixed;inset:auto;margin:0;width:272px;max-width:calc(100vw - 24px);padding:14px 16px;box-sizing:border-box;
       color:light-dark(#1f1f1f,#e3e3e3);background:light-dark(rgba(255,255,255,.94),rgba(34,35,39,.96));
       border:1px solid light-dark(rgba(15,23,42,.08),rgba(255,255,255,.10));border-radius:16px;
@@ -102,14 +110,134 @@
     .bar-fill{height:100%;border-radius:999px;background:currentColor}
     [data-level="warn"]{color:light-dark(#92400e,#fcd34d)}[data-level="crit"]{color:light-dark(#b91c1c,#fca5a5)}
     .reset,.source{font-size:11px;color:light-dark(#80868b,#a8abb2)}.source{margin-top:10px}
-    a{display:inline-block;margin-top:8px;color:light-dark(#1a73e8,#8ab4f8);text-decoration:none}
+    .foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+    a{color:light-dark(#1a73e8,#8ab4f8);text-decoration:none}
+    a:hover{text-decoration:underline}
+    button.refresh{font:500 11px/1.4 system-ui;color:light-dark(#1a73e8,#8ab4f8);border:0;background:transparent;
+      border-radius:999px;padding:3px 8px;cursor:pointer}
+    button.refresh:hover{background:light-dark(rgba(26,115,232,.08),rgba(138,180,248,.12))}
+    button.refresh:disabled{opacity:.5;cursor:default}
     @media(prefers-contrast:more){.card{background:Canvas;color:CanvasText;border-color:CanvasText}button:focus-visible{outline-color:CanvasText}}
   `;
   function accountScope() { return (location.pathname.match(/^\/u\/\d+/) || [''])[0]; }
-  function clearQuota() { closeQuota(); quota = null; quotaSignature = ''; }
+  function abortQuotaFetch() {
+    clearTimeout(quotaFetchTimer); quotaFetchTimer = null;
+    if (quotaController) { try { quotaController.abort(); } catch (_) {} quotaController = null; }
+    quotaInFlight = false;
+  }
+  function clearQuota() { abortQuotaFetch(); closeQuota(); quota = null; quotaSignature = ''; }
+
+  function formatResetTime(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const now = new Date(Date.now());
+    const pad = n => String(n).padStart(2, '0');
+    const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const sameDay = d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return `Resets at ${hhmm}`;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `Resets on ${d.getDate()} ${months[d.getMonth()]} at ${hhmm}`;
+  }
+
+  function extractJsonArray(text, startIdx) {
+    let depth = 0, inStr = false, esc = false;
+    const limit = Math.min(text.length, startIdx + 8192);
+    for (let i = startIdx; i < limit; i++) {
+      const ch = text[i];
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') { inStr = !inStr; continue; }
+      if (inStr) continue;
+      if (ch === '[') depth++;
+      else if (ch === ']') {
+        depth--;
+        if (depth === 0) return text.slice(startIdx, i + 1);
+      }
+    }
+    return null;
+  }
+
+  function parseUsageHtml(html) {
+    if (typeof html !== 'string' || !html) return null;
+    const patterns = [/\\"getUsageInfo\\":\s*\{/, /"getUsageInfo":\s*\{/];
+    for (const pat of patterns) {
+      const m = pat.exec(html);
+      if (!m) continue;
+      const escaped = m[0].startsWith('\\"');
+      const windowSlice = html.slice(m.index, m.index + 8192);
+      const unescaped = escaped
+        ? windowSlice.replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+        : windowSlice;
+      const poolsMatch = /"pools"\s*:\s*\[/.exec(unescaped);
+      if (!poolsMatch) continue;
+      const arrText = extractJsonArray(unescaped, poolsMatch.index + poolsMatch[0].length - 1);
+      if (!arrText) continue;
+      let pools;
+      try { pools = JSON.parse(arrText); } catch (_) { continue; }
+      if (!Array.isArray(pools)) continue;
+      const pick = type => {
+        const matches = pools.filter(p => p && p.poolType === type);
+        if (matches.length !== 1) return null;
+        const p = matches[0];
+        if (typeof p.percentageUsed !== 'number' || !Number.isFinite(p.percentageUsed) ||
+            p.percentageUsed < 0 || p.percentageUsed > 1.0001) return null;
+        const reset = formatResetTime(p.gxu?.windowRefreshesAt);
+        if (!reset) return null;
+        return {percent: Math.min(100, Math.max(0, Math.floor(p.percentageUsed * 100))), reset};
+      };
+      const current = pick('GXU_FIVE_HOURLY'), weekly = pick('GXU_WEEKLY');
+      if (current && weekly) return {current, weekly};
+    }
+    return null;
+  }
+
+  function fetchQuota({force = false} = {}) {
+    if (disposed || typeof fetch !== 'function' || location.origin !== 'https://gemini.google.com') return;
+    if (quotaInFlight) return;
+    const now = Date.now();
+    const minGap = force ? QUOTA_MANUAL_MIN_GAP : QUOTA_AUTO_MIN_GAP;
+    if (lastQuotaAttempt && now - lastQuotaAttempt < minGap) return;
+    const scope = accountScope();
+    const url = `${scope}/usage`;
+    if (!/^(?:\/u\/\d+)?\/usage$/.test(url)) return;
+    lastQuotaAttempt = now;
+    quotaInFlight = true;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    quotaController = controller;
+    if (quotaUI?.refreshBtn) quotaUI.refreshBtn.disabled = true;
+    const opts = {method: 'GET', credentials: 'same-origin', cache: 'no-store'};
+    if (controller) opts.signal = controller.signal;
+    Promise.resolve().then(() => fetch(url, opts)).then(resp => {
+      if (!resp || !resp.ok) return null;
+      return resp.text();
+    }).then(html => {
+      if (disposed || scope !== accountScope() || (controller && controller.signal.aborted)) return;
+      const parsed = parseUsageHtml(html);
+      if (!parsed) return;
+      quotaSignature = JSON.stringify(['ssr', scope, parsed.current, parsed.weekly]);
+      quota = {current: parsed.current, weekly: parsed.weekly, observedAt: Date.now(), source: 'same-origin-usage-ssr'};
+      renderQuota();
+    }).catch(() => {}).finally(() => {
+      if (quotaController === controller) quotaController = null;
+      quotaInFlight = false;
+      if (quotaUI?.refreshBtn) quotaUI.refreshBtn.disabled = false;
+    });
+  }
+
+  function scheduleQuotaFetch(delayMs = 0) {
+    if (disposed || typeof fetch !== 'function' || quotaFetchTimer !== null) return;
+    quotaFetchTimer = setTimeout(() => { quotaFetchTimer = null; fetchQuota(); }, delayMs);
+  }
+
   function observeQuota() {
     const scope = accountScope();
-    if (scope !== quotaScope) { clearQuota(); quotaScope = scope; }
+    if (scope !== quotaScope) {
+      clearQuota();
+      quotaScope = scope;
+      lastQuotaAttempt = 0;
+      if (typeof fetch === 'function') scheduleQuotaFetch(100);
+    }
     if (!/^(?:\/u\/\d+)?\/usage\/?$/.test(location.pathname)) return;
     const markers = [...document.querySelectorAll('[data-testid="usage-updated"]')].filter(n => shown(n));
     if (markers.length !== 1 || markers[0] === blockedQuotaMarker) return;
@@ -138,11 +266,15 @@
     const signature = JSON.stringify([scope, current, weekly, updated]);
     if (signature !== quotaSignature) {
       quotaSignature = signature;
-      quota = {current, weekly, observedAt: Date.now() - ageMs};
+      quota = {current, weekly, observedAt: Date.now() - ageMs, source: 'native-usage-page-snapshot'};
     }
   }
   function level(value) { return value >= 90 ? 'crit' : value >= 75 ? 'warn' : 'normal'; }
-  function freshQuota() { return quota && Date.now() - quota.observedAt < QUOTA_TTL; }
+  function freshQuota() {
+    if (!quota) return false;
+    const ttl = quota.source === 'same-origin-usage-ssr' ? QUOTA_FETCH_TTL : QUOTA_TTL;
+    return Date.now() - quota.observedAt < ttl;
+  }
   function closeQuota() {
     clearTimeout(popTimer); popTimer = null;
     if (typeof quotaUI?.card.hidePopover === 'function' && quotaUI.card.matches(':popover-open')) quotaUI.card.hidePopover();
@@ -164,8 +296,8 @@
     quotaHost.style.cssText = 'display:inline-flex;align-items:center;flex:0 0 auto;min-width:0;pointer-events:auto;';
     const root = quotaHost.attachShadow({mode: 'closed'}); create('style', root, QUOTA_CSS);
     create('span', root).className = 'divider';
-    const trigger = create('button', root); trigger.type = 'button';
-    trigger.setAttribute('aria-label', '查看原生用量快照'); trigger.setAttribute('aria-haspopup', 'dialog');
+    const trigger = create('button', root); trigger.type = 'button'; trigger.className = 'trigger';
+    trigger.setAttribute('aria-label', '查看用量详情'); trigger.setAttribute('aria-haspopup', 'dialog');
     trigger.setAttribute('aria-controls', 'gemini-usage-detail'); trigger.setAttribute('aria-expanded', 'false');
     let fill = null;
     if (typeof document.createElementNS === 'function') {
@@ -182,7 +314,7 @@
     const cur = create('span', trigger), slash = create('span', trigger, '/'); slash.className = 'slash';
     const week = create('span', trigger); week.className = 'weekly';
     const card = create('div', root); card.className = 'card'; card.id = 'gemini-usage-detail';
-    card.setAttribute('popover', 'auto'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Usage limits 快照');
+    card.setAttribute('popover', 'auto'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Usage limits 详情');
     const blocks = {};
     for (const [key, title] of [['current', 'Current usage'], ['weekly', 'Weekly limit']]) {
       const block = create('section', card); block.className = 'block';
@@ -193,20 +325,31 @@
       const reset = create('div', block); reset.className = 'reset'; blocks[key] = {block, pct, bar, progress, reset};
     }
     const note = create('div', card); note.className = 'source';
-    const link = create('a', card, '打开 Usage limits 更新'); link.setAttribute('href', `${accountScope()}/usage`);
+    const foot = create('div', card); foot.className = 'foot';
+    const link = create('a', foot, '打开 Usage limits'); link.setAttribute('href', `${accountScope()}/usage`);
     link.addEventListener('click', e => { if (disposed || e.isTrusted !== true) e.preventDefault(); });
+    const refreshBtn = create('button', foot, '刷新'); refreshBtn.type = 'button'; refreshBtn.className = 'refresh';
+    refreshBtn.setAttribute('data-action', 'quota-refresh'); refreshBtn.setAttribute('aria-label', '刷新用量');
+    refreshBtn.addEventListener('click', e => {
+      if (disposed || e.isTrusted !== true || !quotaHost?.isConnected) return;
+      fetchQuota({force: true});
+    });
     trigger.addEventListener('pointerenter', openQuota); trigger.addEventListener('focus', openQuota);
     trigger.addEventListener('click', openQuota);
     const later = () => { clearTimeout(popTimer); popTimer = setTimeout(closeQuota, 180); };
     trigger.addEventListener('pointerleave', later); card.addEventListener('pointerleave', later);
     card.addEventListener('pointerenter', () => { clearTimeout(popTimer); popTimer = null; });
     card.addEventListener('toggle', () => attribute(trigger, 'aria-expanded', card.matches(':popover-open') ? 'true' : 'false'));
-    quotaUI = {trigger, cur, week, fill, card, blocks, note, link};
+    quotaUI = {trigger, cur, week, fill, card, blocks, note, link, refreshBtn};
   }
   function renderQuota() {
     observeQuota();
     const anchor = unique('input-area-v2 .leading-actions-wrapper');
     const small = anchor && anchor.closest('input-area-v2').getBoundingClientRect().width < 480;
+    if (typeof fetch === 'function' && anchor && document.visibilityState !== 'hidden') {
+      const staleForRefresh = !quota || Date.now() - quota.observedAt >= QUOTA_REFRESH_INTERVAL;
+      if (staleForRefresh) fetchQuota();
+    }
     if (!freshQuota() || !anchor || small) {
       closeQuota(); if (quotaHost.isConnected) quotaHost.remove(); return;
     }
@@ -224,8 +367,15 @@
       setText(b.reset, data.reset);
     }
     const minutes = Math.max(0, Math.floor((Date.now() - quota.observedAt) / 60000));
-    setText(quotaUI.note, `来源：原生 Usage limits · ${minutes} 分钟前快照，非实时；5 分钟后隐藏`);
-    quotaUI.trigger.title = `用量快照 ${quota.current.percent}% / ${quota.weekly.percent}% · ${minutes} 分钟前；非实时\n${quota.current.reset}\n${quota.weekly.reset}`;
+    const isSsr = quota.source === 'same-origin-usage-ssr';
+    const ageLabel = minutes === 0 ? '刚刚更新' : `${minutes} 分钟前更新`;
+    setText(quotaUI.note, isSsr
+      ? `来源：同源 Usage limits · ${ageLabel}`
+      : `来源：原生 Usage limits · ${minutes} 分钟前快照，非实时；5 分钟后隐藏`);
+    hide(quotaUI.refreshBtn, typeof fetch !== 'function');
+    quotaUI.trigger.title = isSsr
+      ? `用量 ${quota.current.percent}% / ${quota.weekly.percent}% · ${ageLabel}\n${quota.current.reset}\n${quota.weekly.reset}`
+      : `用量快照 ${quota.current.percent}% / ${quota.weekly.percent}% · ${minutes} 分钟前；非实时\n${quota.current.reset}\n${quota.weekly.reset}`;
     attribute(quotaUI.link, 'href', `${accountScope()}/usage`);
   }
   function unique(selector, actionable = false) {
@@ -307,15 +457,27 @@
     const summary = create('span', pill); summary.className = 'summary';
     const title = create('span', summary); title.setAttribute('data-role', 'title');
     const detail = create('span', summary); detail.className = 'detail';
+    const busySep = create('span', pill); busySep.className = 'sep'; busySep.setAttribute('aria-hidden', 'true');
     const buttons = {};
-    for (const [name, label] of Object.entries({pending: '定位卡片 ↗', plan: '任务详情', reply: '最新回复 ↓', bottom: '回到底部 ↓', copy: '复制最新回复'})) {
+    const defs = [
+      ['pending', '定位卡片 ↗'],
+      ['plan', '任务详情'],
+      ['reply', '最新回复 ↓'],
+      ['bottom', '回到底部 ↓'],
+      ['copy', '复制最新回复']
+    ];
+    let histSep = null;
+    for (const [name, label] of defs) {
+      if (name === 'copy') {
+        histSep = create('span', pill); histSep.className = 'sep'; histSep.setAttribute('aria-hidden', 'true');
+      }
       const b = create('button', pill, label); b.type = 'button';
       b.setAttribute('data-action', name); b.setAttribute('aria-label', label);
       b.addEventListener('click', actions[name]); buttons[name] = b;
     }
     const live = create('span', shadow); live.className = 'sr-only';
     live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite'); live.setAttribute('aria-atomic', 'true');
-    ui = {slot, pill, dot, summary, title, detail, buttons, live};
+    ui = {slot, pill, dot, summary, title, detail, busySep, histSep, buttons, live};
   }
 
   function buildNewTask() {
@@ -364,6 +526,8 @@
     place();
     renderQuota();
     const cards = pendingCards(), busy = generating(), response = latestResponse();
+    if (wasBusy && !busy && typeof fetch === 'function') scheduleQuotaFetch(1500);
+    wasBusy = busy;
     const bottom = unique(BOTTOM, true);
     state = cards.length ? 'pending' : busy ? 'busy' : bottom && response ? 'history' : 'idle';
     attribute(host, 'data-state', state);
@@ -381,12 +545,18 @@
       bottom: state === 'history',
       copy: state === 'history' && !!nativeCopy(response)
     };
+    hide(ui.busySep, !(state === 'busy' && (visible.plan || visible.reply)));
+    hide(ui.histSep, !(state === 'history' && visible.bottom && visible.copy));
     for (const [name, b] of Object.entries(ui.buttons)) hide(b, !visible[name]);
     setText(ui.live, state === 'pending' ? title : state === 'busy' ? title : '');
   }
   function schedule() {
     if (disposed || timer !== null) return;
     timer = setTimeout(() => { timer = null; refresh(); }, 100);
+  }
+  function onVisibility() {
+    if (disposed || document.visibilityState !== 'visible' || typeof fetch !== 'function') return;
+    if (!quota || Date.now() - quota.observedAt >= 60 * 1000) fetchQuota();
   }
   function mount() {
     if (disposed || host) return;
@@ -396,7 +566,8 @@
     });
     observer.observe(document.documentElement, {subtree: true, childList: true, attributes: true,
       attributeFilter: ['class', 'disabled', 'aria-disabled', 'aria-hidden', 'inert', 'hidden', 'style']});
-    document.addEventListener('scroll', schedule, true);
+    document.addEventListener('scroll', schedule, SCROLL_OPTS);
+    document.addEventListener('visibilitychange', onVisibility);
     interval = setInterval(refresh, 750);
     document.addEventListener('click', accountBoundary, true);
   }
@@ -407,6 +578,7 @@
     if (node.closest('.mavatar-footer-left') || /^\/u\/\d+(?:\/|$)/.test(href)) {
       blockedQuotaMarker = document.querySelector('[data-testid="usage-updated"]');
       clearQuota();
+      lastQuotaAttempt = 0;
       quotaHost?.remove();
     }
   }
@@ -414,17 +586,18 @@
     if (disposed) return;
     disposed = true;
     observer?.disconnect(); clearInterval(interval); clearTimeout(timer);
-    document.removeEventListener('scroll', schedule, true);
+    document.removeEventListener('scroll', schedule, SCROLL_OPTS);
+    document.removeEventListener('visibilitychange', onVisibility);
     document.removeEventListener('DOMContentLoaded', mount);
     host?.remove(); navHost?.remove();
-    closeQuota(); quotaHost?.remove();
+    abortQuotaFetch(); closeQuota(); quotaHost?.remove();
     document.removeEventListener('click', accountBoundary, true);
     if (window.__geminiWorkbenchV1 === api) delete window.__geminiWorkbenchV1;
   }
   api = Object.freeze({version: VERSION, dispose,
     get mounted() { return !!host?.isConnected; },
     get state() { return state; },
-    get quotaSource() { return freshQuota() ? 'native-usage-page-snapshot' : 'unavailable'; }
+    get quotaSource() { return freshQuota() ? quota.source : 'unavailable'; }
   });
   window.__geminiWorkbenchV1 = api;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
