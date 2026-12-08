@@ -2,11 +2,13 @@ const std = @import("std");
 const w = @import("zig_win.zig");
 const adapter = @import("zig_adapter.zig");
 const cdp = @import("zig_cdp.zig");
+const gui = @import("zig_gui.zig");
 const c = w.c;
 const a = w.a;
 const script = @embedFile("auto_allow.js") ++ "\n;\n" ++ @embedFile("ui_workbench_v2.js") ++ "\n;\n" ++ @embedFile("steer_queue.js");
 const dispose_script = "window.__geminiSteerQueueV1?.dispose?.();window.__geminiWorkbenchV1?.dispose?.();window.__geminiAutoAllowV1?.dispose?.();";
 var stopping: std.atomic.Value(bool) = .init(false);
+var has_console: bool = false;
 fn control(kind: c.DWORD) callconv(.c) c.BOOL {
     if (kind == c.CTRL_C_EVENT or kind == c.CTRL_BREAK_EVENT or kind == c.CTRL_CLOSE_EVENT) {
         stopping.store(true, .release);
@@ -111,8 +113,8 @@ const Session = struct {
         a.free(self.registration);
         if (self.state) |s| a.free(s);
     }
-    fn poll(self: *Session, journal: Journal) !void {
-        const expression = "(()=>({mode:window.__geminiAutoAllowV1?.mode||'missing',panel:!!document.getElementById('gemini-auto-allow-control-v1'),model:!!document.querySelector('[data-test-id=\"bard-mode-menu-button\"]')}))()";
+    fn poll(self: *Session, journal: Journal, tray: ?*gui.TrayContext) !void {
+        const expression = "(()=>{try{window.__geminiAutoAllowV1?.tick?.();}catch(_){}return {mode:window.__geminiAutoAllowV1?.mode||'missing',panel:!!document.getElementById('gemini-auto-allow-control-v1'),model:!!document.querySelector('[data-test-id=\"bard-mode-menu-button\"]')};})()";
         const parsed = try self.socket.eval(expression);
         defer parsed.deinit();
         const result = cdp.field(parsed.value, "result") orelse return error.InvalidCdpResult;
@@ -125,12 +127,19 @@ const Session = struct {
         const state = try std.fmt.allocPrint(a, "mode={s} panel={s} model={s}", .{ safe_mode, if (panel == .bool and panel.bool) "ready" else "waiting", if (model == .bool and model.bool) "found" else "missing" });
         if (self.state == null or !std.mem.eql(u8, self.state.?, state)) {
             try journal.event("page_state", state);
-            if (self.state) |s| a.free(s);
+            if (tray) |t| {
+                const tip = std.fmt.allocPrint(a, "Gemini Workbench V2 · {s}", .{safe_mode}) catch null;
+                if (tip) |txt| {
+                    defer a.free(txt);
+                    t.updateTip(txt);
+                }
+            }
+            if (self.state) |prev| a.free(prev);
             self.state = state;
         } else a.free(state);
     }
 };
-fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool) !void {
+fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool, tray: ?*gui.TrayContext) !void {
     if (original) try adapter.identifyMode(source, true) else try adapter.identifyMode(source, try adapter.originalPatched(source));
     try journal.event("source_verified", if (original) "1.24.1 x64; patched original mode" else "1.24.1 x64; verified source, isolated copy mode");
     const destpath = try w.join(home, "app-1.24.1");
@@ -232,7 +241,7 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
         }
         var index: usize = 0;
         while (index < sessions.items.len) {
-            sessions.items[index].poll(journal) catch |err| {
+            sessions.items[index].poll(journal, tray) catch |err| {
                 try journal.event("session_lost", @errorName(err));
                 sessions.items[index].dispose();
                 _ = sessions.swapRemove(index);
@@ -240,7 +249,10 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
             };
             index += 1;
         }
-        if (sessions.items.len == 0) try journal.event("waiting_for_page", "open Gemini page in isolated copy");
+        if (sessions.items.len == 0) {
+            try journal.event("waiting_for_page", "open Gemini page in isolated copy");
+            if (tray) |t| t.updateTip("Gemini Workbench V2 · 等待 Gemini 页面");
+        }
         for (0..10) |_| {
             if (stopping.load(.acquire)) break;
             c.Sleep(100);
@@ -249,11 +261,13 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
     if (seconds != 0 and !ever_loaded) return error.NoGeminiPageAttached;
 }
 pub fn main() void {
-    _ = c.SetConsoleOutputCP(65001);
+    has_console = gui.attachParentConsole();
+    if (has_console) _ = c.SetConsoleOutputCP(65001);
     mainFallible() catch |err| {
         const line = std.fmt.allocPrint(a, "[Gemini Zig] FAILED: {s}\nSee state/status-zig.json and original-transaction.json. Use --restore-original for an interrupted original patch.\n", .{@errorName(err)}) catch return;
         defer a.free(line);
         w.output(line);
+        if (!has_console) gui.showMessage("Gemini Workbench V2", line, true);
         c.ExitProcess(1);
     };
 }
@@ -292,7 +306,9 @@ fn mainFallible() !void {
             if (i >= argc or explicit != null) return error.InvalidArguments;
             explicit = try w.utf8(std.mem.span(argv[i]));
         } else if (std.mem.eql(u8, arg, "--help")) {
-            w.output("Gemini Enhanced native Zig launcher\nNo Python/Node/PowerShell needed.\nOptions: --check --prepare --source app-1.24.1 --verify-seconds N --patch-test\nOriginal: --patch-original, --original (separate profile), --original --default-profile (existing login; exposes real account to local CDP), --restore-original, --original-test\nClose original Gemini before patch/restore. Existing shortcuts do NOT auto-load the helper.\n");
+            const help_text = "Gemini Enhanced native Zig launcher (Win32 GUI Tray)\nNo terminal window needed; right-click the system tray icon to exit and unload.\nOptions: --check --prepare --source app-1.24.1 --verify-seconds N --patch-test\nOriginal: --patch-original, --original (separate profile), --original --default-profile, --restore-original, --original-test\n";
+            w.output(help_text);
+            if (!has_console) gui.showMessage("Gemini Workbench V2", help_text, false);
             return;
         } else return error.InvalidArguments;
     }
@@ -309,8 +325,10 @@ fn mainFallible() !void {
     defer journal.deinit();
     const source = try adapter.sourceDir(root, explicit);
     defer a.free(source);
-    if (c.SetConsoleCtrlHandler(control, 1) == 0) return error.ConsoleHandlerFailed;
-    defer _ = c.SetConsoleCtrlHandler(control, 0);
+    const ctrl_installed = c.SetConsoleCtrlHandler(control, 1) != 0;
+    defer if (ctrl_installed) {
+        _ = c.SetConsoleCtrlHandler(control, 0);
+    };
     if (patch_original or restore_original) {
         adapter.originalPatch(source, home, restore_original) catch |err| {
             journal.event("original_operation_failed", @errorName(err)) catch {};
@@ -325,13 +343,56 @@ fn mainFallible() !void {
         try journal.event("original_test_passed", "temporary patch, idempotency, restore and mixed-state crash recovery passed");
         return;
     }
-    run(home, source, check, prepare_only, patch_test, seconds, journal, original, default_profile) catch |err| {
-        journal.event("failed", @errorName(err)) catch {};
-        return err;
+    if (check or prepare_only or patch_test) {
+        run(home, source, check, prepare_only, patch_test, seconds, journal, original, default_profile, null) catch |err| {
+            journal.event("failed", @errorName(err)) catch {};
+            return err;
+        };
+        return;
+    }
+    const logs_dir = try w.join(journal.dir, "logs");
+    defer a.free(logs_dir);
+    const icon_exe = try w.join(source, "Gemini.exe");
+    defer a.free(icon_exe);
+    const tray = try gui.TrayContext.init(&stopping, logs_dir, icon_exe);
+    defer tray.deinit();
+
+    const WorkerCtx = struct {
+        home: []const u8,
+        source: []const u8,
+        seconds: u64,
+        journal: Journal,
+        original: bool,
+        default_profile: bool,
+        tray: *gui.TrayContext,
+        err: ?anyerror = null,
+
+        fn entry(ctx: *@This()) void {
+            defer ctx.tray.notifyWorkerDone();
+            run(ctx.home, ctx.source, false, false, false, ctx.seconds, ctx.journal, ctx.original, ctx.default_profile, ctx.tray) catch |err| {
+                ctx.journal.event("failed", @errorName(err)) catch {};
+                ctx.err = err;
+            };
+        }
     };
+    var wctx = WorkerCtx{
+        .home = home,
+        .source = source,
+        .seconds = seconds,
+        .journal = journal,
+        .original = original,
+        .default_profile = default_profile,
+        .tray = tray,
+    };
+    const thread = try std.Thread.spawn(.{}, WorkerCtx.entry, .{&wctx});
+    tray.runMessageLoop();
+    stopping.store(true, .release);
+    thread.join();
+    if (wctx.err) |err| return err;
 }
 test {
     _ = @import("zig_win.zig");
     _ = @import("zig_adapter.zig");
     _ = @import("zig_cdp.zig");
+    _ = @import("zig_gui.zig");
 }

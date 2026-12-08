@@ -8,11 +8,11 @@ if errorlevel 1 (
 )
 zig translate-c zig_windows.h -lc > zig_windows_api.zig
 if errorlevel 1 exit /b 1
-zig fmt launcher.zig zig_win.zig zig_adapter.zig zig_cdp.zig
+zig fmt launcher.zig zig_win.zig zig_adapter.zig zig_cdp.zig zig_gui.zig
 if errorlevel 1 exit /b 1
-zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
 if errorlevel 1 exit /b 1
-zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -lntdll -O ReleaseSafe -femit-bin=Gemini-Enhanced.exe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll --subsystem windows -O ReleaseSafe -femit-bin=Gemini-Workbench-V2.exe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
 if errorlevel 1 exit /b 1
-zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -lntdll -O ReleaseFast -fstrip -femit-bin=Gemini-Enhanced-Release.exe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll --subsystem windows -O ReleaseFast -fstrip -femit-bin=Gemini-Enhanced-Release.exe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
 exit /b %ERRORLEVEL%

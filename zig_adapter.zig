@@ -264,12 +264,8 @@ fn version(name: []const u8) ?[3]u32 {
     if (parts.next() != null) return null;
     return v;
 }
-pub fn sourceDir(root: []const u8, explicit: ?[]const u8) ![]u8 {
-    if (explicit) |name| {
-        if (version(name) == null or std.mem.indexOfAny(u8, name, "/\\:") != null) return error.InvalidSource;
-        return w.join(root, name);
-    }
-    const es = try w.list(root);
+fn findNewestAppIn(base: []const u8) !?[]u8 {
+    const es = w.list(base) catch return null;
     defer w.freeList(es);
     var newest: ?[3]u32 = null;
     var chosen: ?[]const u8 = null;
@@ -291,7 +287,28 @@ pub fn sourceDir(root: []const u8, explicit: ?[]const u8) ![]u8 {
             }
         }
     }
-    return w.join(root, chosen orelse return error.ApplicationNotFound);
+    if (chosen) |name| return try w.join(base, name);
+    return null;
+}
+
+pub fn sourceDir(root: []const u8, explicit: ?[]const u8) ![]u8 {
+    if (explicit) |name| {
+        if (version(name) == null or std.mem.indexOfAny(u8, name, "/\\:") != null) return error.InvalidSource;
+        const local_path = try w.join(root, name);
+        if ((w.attrs(local_path) catch null) != null) return local_path;
+        a.free(local_path);
+        if (try w.defaultGeminiInstallDir()) |install_dir| {
+            defer a.free(install_dir);
+            return w.join(install_dir, name);
+        }
+        return w.join(root, name);
+    }
+    if (try findNewestAppIn(root)) |found| return found;
+    if (try w.defaultGeminiInstallDir()) |install_dir| {
+        defer a.free(install_dir);
+        if (try findNewestAppIn(install_dir)) |found| return found;
+    }
+    return error.ApplicationNotFound;
 }
 pub fn validate(source: []const u8, dest: []const u8, relative: []const u8) !void {
     const es = try w.list(source);

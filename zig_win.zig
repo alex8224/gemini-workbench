@@ -224,6 +224,7 @@ pub fn removeTree(path: []const u8) !void {
 }
 pub fn output(text: []const u8) void {
     const h = c.GetStdHandle(c.STD_OUTPUT_HANDLE);
+    if (h == null or h == c.INVALID_HANDLE_VALUE) return;
     writeHandle(h, text) catch {};
 }
 pub fn exeDir() ![]u8 {
@@ -336,6 +337,27 @@ pub fn start(exe: []const u8, profile: ?[]const u8) !void {
     if (c.CreateProcessW(app, cmd, null, null, 0, 0, null, null, &si, &pi) == 0) return error.AppStartFailed;
     _ = c.CloseHandle(pi.hThread);
     _ = c.CloseHandle(pi.hProcess);
+}
+
+pub fn defaultGeminiInstallDir() !?[]u8 {
+    const var_name = try wide("LOCALAPPDATA");
+    defer a.free(var_name);
+    var buf: [1024]u16 = undefined;
+    const n = c.GetEnvironmentVariableW(var_name, &buf, @intCast(buf.len));
+    if (n == 0 or n >= buf.len) return null;
+    const local_app_data = try utf8(buf[0..n]);
+    defer a.free(local_app_data);
+    const dir = try join(local_app_data, "Google\\Gemini");
+    errdefer a.free(dir);
+    const attr = (attrs(dir) catch null) orelse {
+        a.free(dir);
+        return null;
+    };
+    if (attr & c.FILE_ATTRIBUTE_DIRECTORY == 0) {
+        a.free(dir);
+        return null;
+    }
+    return dir;
 }
 
 test "hash and path helpers" {
