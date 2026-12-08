@@ -90,6 +90,7 @@ const Session = struct {
     socket: cdp.Socket,
     registration: []u8,
     state: ?[]u8 = null,
+    keep_awake: bool = false,
     fn install(http: cdp.Http, id: []const u8, url: []const u8) !Session {
         var socket = try http.websocket(url);
         errdefer socket.close();
@@ -106,6 +107,10 @@ const Session = struct {
         return .{ .id = try a.dupe(u8, id), .socket = socket, .registration = copied };
     }
     fn dispose(self: *Session) void {
+        if (self.keep_awake) {
+            if (self.socket.call("Emulation.setFocusEmulationEnabled", .{ .enabled = false })) |r| r.deinit() else |_| {}
+            self.keep_awake = false;
+        }
         if (self.socket.eval(dispose_script)) |r| r.deinit() else |_| {}
         if (self.socket.call("Page.removeScriptToEvaluateOnNewDocument", .{ .identifier = self.registration })) |r| r.deinit() else |_| {}
         self.socket.close();
@@ -114,7 +119,7 @@ const Session = struct {
         if (self.state) |s| a.free(s);
     }
     fn poll(self: *Session, journal: Journal, tray: ?*gui.TrayContext) !void {
-        const expression = "(()=>{try{window.__geminiAutoAllowV1?.tick?.();}catch(_){}return {mode:window.__geminiAutoAllowV1?.mode||'missing',panel:!!document.getElementById('gemini-auto-allow-control-v1'),model:!!document.querySelector('[data-test-id=\"bard-mode-menu-button\"]')};})()";
+        const expression = "(()=>{try{window.__geminiAutoAllowV1?.tick?.();}catch(_){}return {mode:window.__geminiAutoAllowV1?.mode||'missing',panel:!!document.getElementById('gemini-auto-allow-control-v1'),model:!!document.querySelector('[data-test-id=\"bard-mode-menu-button\"]'),hidden:!!document.hidden};})()";
         const parsed = try self.socket.eval(expression);
         defer parsed.deinit();
         const result = cdp.field(parsed.value, "result") orelse return error.InvalidCdpResult;
@@ -124,6 +129,21 @@ const Session = struct {
         const safe_mode = if (std.mem.eql(u8, mode, "auto")) "auto" else if (std.mem.eql(u8, mode, "manual")) "manual" else "missing";
         const panel = cdp.field(value, "panel") orelse .null;
         const model = cdp.field(value, "model") orelse .null;
+        const hidden_val = cdp.field(value, "hidden") orelse .null;
+        const is_hidden = hidden_val == .bool and hidden_val.bool;
+        const want_awake = std.mem.eql(u8, safe_mode, "auto");
+        if (want_awake and (!self.keep_awake or is_hidden)) {
+            if (self.socket.call("Emulation.setFocusEmulationEnabled", .{ .enabled = true })) |r| r.deinit() else |_| {}
+            if (self.socket.call("Page.setWebLifecycleState", .{ .state = "active" })) |r| r.deinit() else |_| {}
+            if (!self.keep_awake) {
+                self.keep_awake = true;
+                try journal.event("background_keep_awake", "enabled while auto mode is active");
+            }
+        } else if (!want_awake and self.keep_awake) {
+            if (self.socket.call("Emulation.setFocusEmulationEnabled", .{ .enabled = false })) |r| r.deinit() else |_| {}
+            self.keep_awake = false;
+            try journal.event("background_keep_awake", "disabled");
+        }
         const state = try std.fmt.allocPrint(a, "mode={s} panel={s} model={s}", .{ safe_mode, if (panel == .bool and panel.bool) "ready" else "waiting", if (model == .bool and model.bool) "found" else "missing" });
         if (self.state == null or !std.mem.eql(u8, self.state.?, state)) {
             try journal.event("page_state", state);

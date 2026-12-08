@@ -502,6 +502,9 @@
     isComposing = false;
     lastUserInputAt = Date.now();
   }
+  function onWindowBlur() {
+    isComposing = false;
+  }
 
   function mount() {
     if (disposed || host) return;
@@ -601,6 +604,7 @@
     document.addEventListener('pointerdown', onUserActivity, true);
     document.addEventListener('compositionstart', onCompositionStart, true);
     document.addEventListener('compositionend', onCompositionEnd, true);
+    window.addEventListener?.('blur', onWindowBlur);
     observer = new MutationObserver(() => schedule());
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
@@ -626,6 +630,7 @@
     document.removeEventListener('pointerdown', onUserActivity, true);
     document.removeEventListener('compositionstart', onCompositionStart, true);
     document.removeEventListener('compositionend', onCompositionEnd, true);
+    window.removeEventListener?.('blur', onWindowBlur);
     host?.remove();
     delete window.__geminiAutoAllowV1;
   }
