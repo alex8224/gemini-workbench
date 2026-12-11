@@ -170,6 +170,13 @@ fn profileDir(home: []const u8, version_text: []const u8, original: bool) ![]u8 
     if (original) return w.join(home, "original-debug-profile");
     return std.fmt.allocPrint(a, "{s}\\profile-{s}", .{ home, version_text });
 }
+/// Creates the profile directory only when it is missing, so an existing login
+/// store is never recreated, migrated or cleared. Returns true when created.
+fn ensureProfileDir(path: []const u8) !bool {
+    if (try w.attrs(path) != null) return false;
+    try w.mkdir(path);
+    return true;
+}
 fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool, tray: ?*gui.TrayContext) !void {
     const build = try adapter.buildOf(source);
     // Original-install patch/restore keeps its pinned 1.24.1 backup and marker.
@@ -209,7 +216,7 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
     const profile_storage = if (default_profile) null else try profileDir(home, build.version, original);
     defer if (profile_storage) |p| a.free(p);
     const profile: ?[]const u8 = profile_storage;
-    if (profile) |p| try w.mkdir(p);
+    if (profile) |p| _ = try ensureProfileDir(p);
     const exe = try w.join(destination, "Gemini.exe");
     defer a.free(exe);
     var owner = try w.listener(exe, profile);
@@ -441,6 +448,38 @@ test "each build gets its own profile directory" {
     defer a.free(original);
     try std.testing.expectEqualStrings(".\\original-debug-profile", original);
     try std.testing.expect(!std.mem.eql(u8, original, legacy));
+}
+
+test "profile directory is created once and reused without data loss" {
+    var cwd_buf: [4096]u16 = undefined;
+    const cwd_len = c.GetCurrentDirectoryW(cwd_buf.len, &cwd_buf);
+    if (cwd_len == 0 or cwd_len >= cwd_buf.len) return error.CurrentDirectoryFailed;
+    const cwd = try w.utf8(cwd_buf[0..cwd_len]);
+    defer a.free(cwd);
+    const home = try std.fmt.allocPrint(a, "{s}\\.zig-test-profile-{d}", .{ cwd, c.GetCurrentProcessId() });
+    defer a.free(home);
+    defer if ((w.attrs(home) catch null) != null) {
+        w.removeTree(home) catch {};
+    };
+    try w.mkdir(home);
+    const path = try profileDir(home, "1.26.0", false);
+    defer a.free(path);
+    try std.testing.expect(try ensureProfileDir(path));
+    // Simulate existing login state inside the store.
+    const marker = try w.join(path, "Local State");
+    defer a.free(marker);
+    try w.write(marker, "signed-in");
+    // A second launch must reuse the directory and leave its content untouched.
+    try std.testing.expect(!try ensureProfileDir(path));
+    const data = try w.read(marker, 64);
+    defer a.free(data);
+    try std.testing.expectEqualStrings("signed-in", data);
+    // The other build gets its own empty directory; the first one keeps its data.
+    const other = try profileDir(home, "1.24.1", false);
+    defer a.free(other);
+    try std.testing.expect(try ensureProfileDir(other));
+    try std.testing.expect((w.attrs(marker) catch null) != null);
+    try std.testing.expect(!try ensureProfileDir(other));
 }
 test {
     _ = @import("zig_win.zig");

@@ -14,6 +14,111 @@ test "default profile startup never overrides user directory" {
     defer a.free(isolated);
     try std.testing.expect(std.mem.indexOf(u8, isolated, "--user-data-dir=\"C:\\Test Profile\"") != null);
 }
+
+test "start command pins the loopback pair and one profile only" {
+    const isolated = try startCommand("C:\\home\\app-1.26.0\\Gemini.exe", "C:\\home\\profile-1.26.0");
+    defer a.free(isolated);
+    try std.testing.expectEqualStrings("\"C:\\home\\app-1.26.0\\Gemini.exe\" --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir=\"C:\\home\\profile-1.26.0\"", isolated);
+    const plain = try startCommand("C:\\home\\app-1.24.1\\Gemini.exe", null);
+    defer a.free(plain);
+    try std.testing.expectEqualStrings("\"C:\\home\\app-1.24.1\\Gemini.exe\" --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222", plain);
+    // No sandbox, web-security or extra debugging switches may ever be added.
+    for ([_][]const u8{ isolated, plain }) |command| {
+        try std.testing.expect(std.mem.indexOf(u8, command, "--no-sandbox") == null);
+        try std.testing.expect(std.mem.indexOf(u8, command, "disable-web-security") == null);
+        try std.testing.expect(std.mem.indexOf(u8, command, "remote-allow-origins") == null);
+    }
+    // The generated arguments must satisfy the listener policy they are checked against.
+    try std.testing.expect(argumentsMatch(&[_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=C:\\home\\profile-1.26.0",
+    }, "C:\\home\\profile-1.26.0"));
+}
+
+test "running instance must match the selected profile" {
+    const next = [_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=C:\\home\\profile-1.26.0",
+    };
+    try std.testing.expect(argumentsMatch(&next, "C:\\home\\profile-1.26.0"));
+    // Path comparison stays case-insensitive, like every other path check.
+    try std.testing.expect(argumentsMatch(&next, "c:\\HOME\\PROFILE-1.26.0"));
+    // A listener from the other build is a foreign owner, never a reusable one.
+    try std.testing.expect(!argumentsMatch(&next, "C:\\home\\profile-1.24.1"));
+    // A profile-less listener is only acceptable when no profile was requested.
+    const bare = [_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=9222",
+    };
+    try std.testing.expect(argumentsMatch(&bare, null));
+    try std.testing.expect(!argumentsMatch(&bare, "C:\\home\\profile-1.26.0"));
+    try std.testing.expect(!argumentsMatch(&next, null));
+    // Any other data path or debugging endpoint fails closed.
+    const data_path = [_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=C:\\home\\profile-1.26.0",
+        "--data-path=C:\\other",
+    };
+    try std.testing.expect(!argumentsMatch(&data_path, "C:\\home\\profile-1.26.0"));
+    const bare_flag = [_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=9222",
+        "--user-data-dir",
+        "C:\\home\\profile-1.26.0",
+    };
+    try std.testing.expect(!argumentsMatch(&bare_flag, "C:\\home\\profile-1.26.0"));
+    const wildcard_address = [_][]const u8{
+        "--remote-debugging-address=0.0.0.0",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=C:\\home\\profile-1.26.0",
+    };
+    try std.testing.expect(!argumentsMatch(&wildcard_address, "C:\\home\\profile-1.26.0"));
+    const other_port = [_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=9333",
+        "--user-data-dir=C:\\home\\profile-1.26.0",
+    };
+    try std.testing.expect(!argumentsMatch(&other_port, "C:\\home\\profile-1.26.0"));
+    // The pair must both be present; one alone is not enough.
+    const address_only = [_][]const u8{
+        "--remote-debugging-address=127.0.0.1",
+        "--user-data-dir=C:\\home\\profile-1.26.0",
+    };
+    try std.testing.expect(!argumentsMatch(&address_only, "C:\\home\\profile-1.26.0"));
+}
+/// Argument policy for an instance that already owns the CDP port. `args` are
+/// the process arguments without the program path. Only the loopback debugging
+/// pair plus exactly the selected profile is accepted; any other data path or
+/// debugging/network override fails closed.
+pub fn argumentsMatch(args: []const []const u8, profile: ?[]const u8) bool {
+    var expected_buf: [1024]u8 = undefined;
+    const expected = if (profile) |p|
+        std.fmt.bufPrint(&expected_buf, "--user-data-dir={s}", .{p}) catch return false
+    else
+        "";
+    var profile_ok = profile == null;
+    var address_ok = false;
+    var port_ok = false;
+    for (args) |s| {
+        if (std.mem.startsWith(u8, s, "--user-data-dir=")) {
+            if (profile == null or !same(s, expected)) return false;
+            profile_ok = true;
+        }
+        if (std.mem.eql(u8, s, "--user-data-dir") or std.mem.startsWith(u8, s, "--data-path")) return false;
+        if (std.mem.startsWith(u8, s, "--remote-debugging-address=")) {
+            if (!std.mem.eql(u8, s, "--remote-debugging-address=127.0.0.1")) return false;
+            address_ok = true;
+        }
+        if (std.mem.startsWith(u8, s, "--remote-debugging-port=")) {
+            if (!std.mem.eql(u8, s, "--remote-debugging-port=9222")) return false;
+            port_ok = true;
+        }
+    }
+    return profile_ok and address_ok and port_ok;
+}
 pub fn utf8(s: []const u16) ![]u8 {
     return std.unicode.utf16LeToUtf8Alloc(a, s);
 }
@@ -265,29 +370,13 @@ pub fn processMatches(pid: u32, exe: []const u8, profile: ?[]const u8) !bool {
     const argv = c.CommandLineToArgvW(cmd, &count);
     if (argv == null) return error.CommandLineQueryFailed;
     defer _ = c.LocalFree(@ptrCast(argv));
-    var profile_ok = profile == null;
-    var address_ok = false;
-    var port_ok = false;
-    const expected = try std.fmt.allocPrint(a, "--user-data-dir={s}", .{profile orelse ""});
-    defer a.free(expected);
-    for (argv[0..@intCast(count)]) |arg| {
-        const s = try utf8(std.mem.span(arg));
-        defer a.free(s);
-        if (std.mem.startsWith(u8, s, "--user-data-dir=")) {
-            if (profile == null or !same(s, expected)) return false;
-            profile_ok = true;
-        }
-        if (std.mem.eql(u8, s, "--user-data-dir") or std.mem.startsWith(u8, s, "--data-path")) return false;
-        if (std.mem.startsWith(u8, s, "--remote-debugging-address=")) {
-            if (!std.mem.eql(u8, s, "--remote-debugging-address=127.0.0.1")) return false;
-            address_ok = true;
-        }
-        if (std.mem.startsWith(u8, s, "--remote-debugging-port=")) {
-            if (!std.mem.eql(u8, s, "--remote-debugging-port=9222")) return false;
-            port_ok = true;
-        }
+    var args: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (args.items) |s| a.free(s);
+        args.deinit(a);
     }
-    return profile_ok and address_ok and port_ok;
+    for (argv[1..@intCast(count)]) |arg| try args.append(a, try utf8(std.mem.span(arg)));
+    return argumentsMatch(args.items, profile);
 }
 pub fn listener(exe: []const u8, profile: ?[]const u8) !?u32 {
     var owner: ?u32 = null;
