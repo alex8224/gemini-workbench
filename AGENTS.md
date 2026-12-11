@@ -5,11 +5,12 @@
 ## 1. 仓库定位与文件结构
 
 - **核心生产代码**（由 `launcher.zig` 通过 `@embedFile` 编译进 EXE）：
-  - `auto_allow.js`（当前 `2.2.0`）：输入框右下角内联审批滑块开关（`手动确认` / `自动允许`），仅在用户真实可信点击时启用并持久化到 `localStorage`。
+  - `auto_allow.js`（当前 `2.3.0`）：输入框右下角内联审批滑块开关（`手动确认` / `自动允许`）与二级「跨会话」瞬切审批开关，仅在用户真实可信点击时启用并持久化到 `localStorage`；支持监听侧栏 `remy-goal-status-badge .needs-input` 自动瞬切审批并切回（含草稿/输入保护与防死循环冷却），暴露只读 `tick()` 供启动器后台唤醒。
   - `ui_workbench_v2.js`（当前 `2.2.0`）：V2 零冗余工作台（侧栏 `New task`、输入框上方按需动态胶囊、左下角用量微环与详情浮层）。
-  - `launcher.zig` + `zig_win.zig` + `zig_adapter.zig` + `zig_cdp.zig`：原生 Zig 0.17.1 CDP 启动器，负责校验目标客户端、管理单实例锁与通过 CDP 注入脚本。
+  - `steer_queue.js`（当前 `1.0.2`）：FIFO 追问与打断引导队列（Follow-up / Interrupt Steer Queue）。
+  - `launcher.zig` + `zig_win.zig` + `zig_adapter.zig` + `zig_cdp.zig` + `zig_gui.zig`：原生 Zig 0.17.1 Win32 GUI 托盘 CDP 启动器，负责校验目标客户端、管理单实例锁、通过 CDP 注入脚本，并在 `auto` 模式下按需启用 `Emulation.setFocusEmulationEnabled` + `Page.setWebLifecycleState` 后台焦点保活（切回手动或退出时无痕关闭）。
 - **测试文件**：
-  - `test_auto_allow.cjs`、`test_ui_workbench.cjs`、`test_ui_workbench_v2.cjs`（Node `node:test`，无浏览器依赖）
+  - `test_auto_allow.cjs`、`test_ui_workbench.cjs`、`test_ui_workbench_v2.cjs`、`test_steer_queue.cjs`（Node `node:test`，无浏览器依赖）
   - `test_run_auto_allow.py`（Python `unittest`）
   - `launcher.zig` 内联 `zig test`
 - **设计与说明文档**：
@@ -40,20 +41,20 @@
 
 ## 3. 常用验证、构建与重启命令
 
-> **关键提醒**：`auto_allow.js` 与 `ui_workbench_v2.js` 是通过 `@embedFile` 编译进 EXE 的。**仅修改 `.js` 文件不会更新正在运行的程序**；改完后必须跑完测试、重新编译 EXE 并重启 `Gemini-Workbench-V2.exe`。
+> **关键提醒**：`auto_allow.js`、`ui_workbench_v2.js` 与 `steer_queue.js` 是通过 `@embedFile` 编译进 EXE 的。**仅修改 `.js` 文件不会更新正在运行的程序**；改完后必须跑完测试、重新编译 EXE 并重启 `Gemini-Workbench-V2.exe`。
 
 ### 运行全套自动化测试
 
 ```powershell
 # 1. 清空可能含无效路径的 NODE_OPTIONS 后运行 JS 测试
 $env:NODE_OPTIONS = ''
-node --test test_auto_allow.cjs test_ui_workbench.cjs test_ui_workbench_v2.cjs
+node --test test_auto_allow.cjs test_ui_workbench.cjs test_ui_workbench_v2.cjs test_steer_queue.cjs
 
 # 2. Python 加载器测试
 python -B -m unittest discover -s . -p test_run_auto_allow.py -q
 
 # 3. Zig 单元测试
-zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
 ```
 
 ### 编译与热替换重启（Windows）
@@ -62,14 +63,14 @@ zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -lntdll -O Rel
 
 ```powershell
 # 编译新版到临时文件名，避免正在运行的 EXE 被占用锁死
-zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -lntdll -O ReleaseSafe '-femit-bin=Gemini-Workbench-V2-next.exe' --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll --subsystem windows -O ReleaseSafe '-femit-bin=Gemini-Workbench-V2-next.exe' --cache-dir .zig-cache --global-cache-dir .zig-global-cache
 
 # 停掉旧增强启动器（不关闭 Gemini 主窗口）并替换启动
 Get-Process -Name 'Gemini-Workbench-V2','Gemini-Workbench' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 600
 Copy-Item -LiteralPath 'Gemini-Workbench-V2-next.exe' -Destination 'Gemini-Workbench-V2.exe' -Force
-Copy-Item -LiteralPath 'Gemini-Workbench-V2-next.exe' -Destination 'Gemini-Workbench.exe' -Force
-Start-Process -FilePath "$PWD\Gemini-Workbench-V2.exe" -WorkingDirectory "$PWD" -WindowStyle Minimized
+Remove-Item -LiteralPath 'Gemini-Workbench-V2-next.exe','Gemini-Workbench-V2-next.pdb' -ErrorAction SilentlyContinue
+Start-Process -FilePath "$PWD\Gemini-Workbench-V2.exe" -WorkingDirectory "$PWD"
 ```
 
 ---
