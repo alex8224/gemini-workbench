@@ -19,8 +19,8 @@
         "resources/app.asar": "a62db14547f56aa85d04ea68a3cf1635dcd312f784dac90769000a8543aabdce"
       },
       "patched": {
-        "Gemini.exe": "7b54ef1d24613bdcdd3cc7994dfa3ff4edda3d1d502aaefec74d77f5925ddfb9",
-        "resources/app.asar": "bce25bf1b66f5e03e2c05f2ea2f3fb5b9bcaeae30c4776133f9ddffbd223aa0b"
+        "Gemini.exe": "02cdc9d897b3f904cf6cae5dfd2897751efbef71e295ff2cc91c27cfae64c22a",
+        "resources/app.asar": "53a0d03bb9409537098bf4b318dd8647594d2da6761395fad2bf72db33b27e0a"
       }
     }
   }

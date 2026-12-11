@@ -496,17 +496,19 @@ pub fn patchFilesFor(build: Build, source: []const u8, stage: []const u8) !void 
     const raw = try w.read(asarpath, 256 * 1024 * 1024);
     defer a.free(raw);
     if (raw.len < 32 or @as(usize, 8) + u32at(raw, 4) > raw.len or @as(usize, 16) + u32at(raw, 12) > raw.len) return error.AdapterResourceInvalid;
-    if (base != 8 + u32at(raw, 4) or @as(usize, base) + offset + size > raw.len) return error.AdapterResourceInvalid;
-    const main = try replaceUnique(raw[base + offset ..][0..size], build.old, build.new);
+    // `base` describes the header this build writes; the original module is read
+    // at the source's own data offset, which differs when the patched header has
+    // a different length (1.26.0 drops one padding byte).
+    const orig_base = @as(usize, 8) + u32at(raw, 4);
+    if (base != 8 + header_len or orig_base + offset + size > raw.len) return error.AdapterResourceInvalid;
+    const main = try replaceUnique(raw[orig_base + offset ..][0..size], build.old, build.new);
     defer a.free(main);
     const outputpath = try w.join(stage, "resources/app.asar");
     defer a.free(outputpath);
-    const file = try w.open(outputpath, true);
-    defer _ = c.CloseHandle(file);
-    try w.writeHandle(file, fixture_res[16..]);
-    try w.writeHandle(file, raw[base..][0..offset]);
-    try w.writeHandle(file, main);
-    try w.writeHandle(file, raw[base + offset + size ..]);
+    try writePatchedAsar(outputpath, fixture_res[16..], raw[orig_base..][0..offset], main, raw[orig_base + offset + size ..]);
+    // Fail closed here instead of at application start: every header offset must
+    // describe the file we just wrote, including entries stored after the module.
+    try verifyAsarIntegrity(outputpath);
     const exepath = try w.join(source, "Gemini.exe");
     defer a.free(exepath);
     const exe = try w.read(exepath, 512 * 1024 * 1024);
@@ -524,7 +526,73 @@ pub fn patchFilesFor(build: Build, source: []const u8, stage: []const u8) !void 
     defer a.free(outputexe);
     try w.write(outputexe, patched);
 }
+/// Writes the patched asar and closes the handle before anything re-opens it:
+/// a write handle that does not share write access blocks the integrity re-read.
+fn writePatchedAsar(path: []const u8, header: []const u8, prefix: []const u8, module: []const u8, tail: []const u8) !void {
+    const file = try w.open(path, true);
+    defer _ = c.CloseHandle(file);
+    try w.writeHandle(file, header);
+    try w.writeHandle(file, prefix);
+    try w.writeHandle(file, module);
+    try w.writeHandle(file, tail);
+}
 /// Isolated-copy directory for one build: `app-{version}` under the launcher root.
+/// Recomputes the integrity map declared by the asar header. A module that grew
+/// while later entries kept their old offsets produces content at the wrong
+/// position, which the application rejects with an ASAR integrity violation, so
+/// the patch is verified before it is ever launched.
+fn verifyAsarIntegrity(path: []const u8) !void {
+    const data = try w.read(path, 256 * 1024 * 1024);
+    defer a.free(data);
+    if (data.len < 32) return error.AsarIntegrityMismatch;
+    const base = 8 + @as(usize, u32at(data, 4));
+    const json_len = @as(usize, u32at(data, 12));
+    if (base > data.len or 16 + json_len > data.len) return error.AsarIntegrityMismatch;
+    const parsed = std.json.parseFromSlice(std.json.Value, a, data[16..][0..json_len], .{}) catch return error.AsarIntegrityMismatch;
+    defer parsed.deinit();
+    try verifyAsarNode(data, base, parsed.value);
+}
+fn verifyAsarNode(data: []const u8, base: usize, node: std.json.Value) !void {
+    const files = switch (node) {
+        .object => |o| o.get("files") orelse return,
+        else => return error.AsarIntegrityMismatch,
+    };
+    var it = switch (files) {
+        .object => |o| o.iterator(),
+        else => return error.AsarIntegrityMismatch,
+    };
+    while (it.next()) |entry| {
+        const item = entry.value_ptr.*;
+        const obj = switch (item) {
+            .object => |o| o,
+            else => return error.AsarIntegrityMismatch,
+        };
+        if (obj.get("files") != null) {
+            try verifyAsarNode(data, base, item);
+            continue;
+        }
+        const offset_text = switch (obj.get("offset") orelse continue) {
+            .string => |s| s,
+            else => return error.AsarIntegrityMismatch,
+        };
+        const offset = std.fmt.parseInt(usize, offset_text, 10) catch return error.AsarIntegrityMismatch;
+        const size = switch (obj.get("size") orelse continue) {
+            .integer => |v| std.math.cast(usize, v) orelse return error.AsarIntegrityMismatch,
+            else => return error.AsarIntegrityMismatch,
+        };
+        if (base + offset + size > data.len) return error.AsarIntegrityMismatch;
+        const integrity = switch (obj.get("integrity") orelse continue) {
+            .object => |o| o,
+            else => continue,
+        };
+        const want = switch (integrity.get("hash") orelse continue) {
+            .string => |s| s,
+            else => return error.AsarIntegrityMismatch,
+        };
+        const got = w.sha(data[base + offset ..][0..size]);
+        if (!std.mem.eql(u8, &got, want)) return error.AsarIntegrityMismatch;
+    }
+}
 pub fn destPath(home: []const u8, version_text: []const u8) ![]u8 {
     if (buildFor(version_text) == null) return error.UnsupportedBuild;
     return std.fmt.allocPrint(a, "{s}\\app-{s}", .{ home, version_text });
@@ -664,19 +732,24 @@ test "1.26.0 fixture layout matches the pinned asar header" {
     const newbase = u32at(fx, 12);
     try std.testing.expectEqual(@as(usize, fx.len), 16 + @as(usize, newbase));
     try std.testing.expectEqual(base, 8 + u32at(fx[16..], 4));
-    try std.testing.expectEqual(@as(u32, 48416), base);
+    try std.testing.expectEqual(@as(u32, 48415), base);
     try std.testing.expectEqual(@as(u32, 20458), offset);
     try std.testing.expectEqual(@as(u32, 727869), size);
     const header = fx[16..][0..newbase];
     const json_len = u32at(header, 12);
     try std.testing.expectEqual(@as(u32, 48399), json_len);
-    // 1.26.0 keeps a single padding byte after the JSON header.
-    try std.testing.expectEqual(@as(usize, 1), @as(usize, header.len) - 16 - @as(usize, json_len));
+    // The rewritten header uses no padding: the JSON already fills the pickle.
+    try std.testing.expectEqual(@as(usize, 0), @as(usize, header.len) - 16 - @as(usize, json_len));
     try std.testing.expect(std.mem.startsWith(u8, header[16..], "{\"files\":"));
     // The header only changes the patched module's length and integrity digest.
     try std.testing.expect(std.mem.indexOf(u8, header, "\"main.js\":{\"size\":727989,\"offset\":\"20458\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, header, "\"hash\":\"6ff0cd8e039a7678b970ed6f5e72ca7c746a14505376460fc40d939f62cfb09c\"") != null);
-    try std.testing.expectEqualStrings("baeff8fe9b925927196cc0a6d1e47c7d75544e5f5f19236c76ead68db71a73f1", &w.sha(header[16..][0..json_len]));
+    // The module grew by 120 bytes, so every entry stored after it must shift by
+    // the same amount or the application reads misaligned content and fails its
+    // own integrity check at launch.
+    try std.testing.expect(std.mem.indexOf(u8, header, "\"top_bar.html\":{\"size\":2426,\"offset\":\"949902\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, header, "\"streamz_client_bundle.js\":{\"size\":74482,\"offset\":\"875420\"") != null);
+    try std.testing.expectEqualStrings("6b3a4d30a532bb1573fbbb464c3bc7acab1aac44bfe86cc4da4c573ca908bc5f", &w.sha(header[16..][0..json_len]));
     try std.testing.expectEqual(@as(usize, 120), new_1_26_0.len - old_1_26_0.len);
     try std.testing.expectEqual(@as(u32, 727869) + 120, 727989);
 }
@@ -740,10 +813,10 @@ test "1.26.0 manifest hashes match the pinned upstream facts" {
     // the isolated copy and the resource can never drift apart.
     const patched_exe = try expectedFor(build, true, "Gemini.exe");
     defer a.free(patched_exe);
-    try std.testing.expectEqualStrings("7b54ef1d24613bdcdd3cc7994dfa3ff4edda3d1d502aaefec74d77f5925ddfb9", patched_exe);
+    try std.testing.expectEqualStrings("02cdc9d897b3f904cf6cae5dfd2897751efbef71e295ff2cc91c27cfae64c22a", patched_exe);
     const patched_asar = try expectedFor(build, true, "resources/app.asar");
     defer a.free(patched_asar);
-    try std.testing.expectEqualStrings("bce25bf1b66f5e03e2c05f2ea2f3fb5b9bcaeae30c4776133f9ddffbd223aa0b", patched_asar);
+    try std.testing.expectEqualStrings("53a0d03bb9409537098bf4b318dd8647594d2da6761395fad2bf72db33b27e0a", patched_asar);
     const legacy = buildFor("1.24.1").?;
     const legacy_exe = try expectedFor(legacy, false, "Gemini.exe");
     defer a.free(legacy_exe);
@@ -755,4 +828,37 @@ test "1.26.0 refuses the legacy-only original transaction" {
     try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchedFor(build, "."));
     try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchFor(build, ".", ".", false));
     try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchFor(build, ".", ".", true));
+}
+
+test "asar integrity self-check rejects misaligned content" {
+    var cwd_buf: [4096]u16 = undefined;
+    const cwd_len = c.GetCurrentDirectoryW(cwd_buf.len, &cwd_buf);
+    if (cwd_len == 0 or cwd_len >= cwd_buf.len) return error.CurrentDirectoryFailed;
+    const cwd = try w.utf8(cwd_buf[0..cwd_len]);
+    defer a.free(cwd);
+    const dir = try std.fmt.allocPrint(a, "{s}\\.zig-test-asar-{d}", .{ cwd, c.GetCurrentProcessId() });
+    defer a.free(dir);
+    defer if ((w.attrs(dir) catch null) != null) {
+        w.removeTree(dir) catch {};
+    };
+    try w.mkdir(dir);
+    const path = try w.join(dir, "app.asar");
+    defer a.free(path);
+    // One file entry: the header claims "abc" at offset 0.
+    const hash = w.sha("abc");
+    const json = try std.fmt.allocPrint(a, "{{\"files\":{{\"a.txt\":{{\"size\":3,\"offset\":\"0\",\"integrity\":{{\"algorithm\":\"SHA256\",\"hash\":\"{s}\",\"blockSize\":4194304,\"blocks\":[\"{s}\"]}}}}}}}}", .{ hash, hash });
+    defer a.free(json);
+    const prelude = [4]u32{ 4, @intCast(json.len + 8), @intCast(json.len + 4), @intCast(json.len) };
+    try writeAsar(path, prelude, json, "abc");
+    try verifyAsarIntegrity(path);
+    // Misaligned or altered content must be rejected instead of launched.
+    try writeAsar(path, prelude, json, "abd");
+    try std.testing.expectError(error.AsarIntegrityMismatch, verifyAsarIntegrity(path));
+}
+fn writeAsar(path: []const u8, prelude: [4]u32, json: []const u8, body: []const u8) !void {
+    const file = try w.open(path, true);
+    defer _ = c.CloseHandle(file);
+    try w.writeHandle(file, std.mem.sliceAsBytes(prelude[0..]));
+    try w.writeHandle(file, json);
+    try w.writeHandle(file, body);
 }
