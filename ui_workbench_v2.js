@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const VERSION = '2.2.0';
+  const VERSION = '2.2.1';
   if (location.origin !== 'https://gemini.google.com' || window.top !== window) return;
   const previous = window.__geminiWorkbenchV1;
   if (previous?.version === VERSION) return;
@@ -13,6 +13,12 @@
   const RESPONSE = 'model-response';
   const PLAN = 'button.remy-plan-pill';
   const BOTTOM = 'button[aria-label="Scroll to bottom"]';
+  // 1.24.1 exposes the sidebar entry as a container with a data-test-id; 1.26.0
+  // dropped that id and renders the entry itself as `<a href="/app">`. Match the
+  // link shape (locale-independent) instead of a label so both builds resolve.
+  const NEW_CHAT_LEGACY = '[data-test-id="new-chat-button"]';
+  const NEW_CHAT_SCOPES = ['bard-sidenav', 'side-navigation-v2', '[data-test-id="side-nav"]'];
+  const NEW_CHAT_PATH = /^(\/u\/\d+)?\/app\/?(?:\?.*)?$/;
   const SCROLL_OPTS = {capture: true, passive: true};
   const CSS = `
     :host{display:block;min-width:0;max-width:100%;box-sizing:border-box;
@@ -522,14 +528,27 @@
     if (area?.parentElement) {
       if (host.parentElement !== area.parentElement || host.nextElementSibling !== area) area.parentElement.insertBefore(host, area);
     } else if (host.isConnected) host.remove();
-    const anchor = unique('[data-test-id="new-chat-button"]');
-    const path = anchor?.querySelector('a')?.getAttribute('href') || '';
+    const anchor = newChatAnchor();
+    const link = anchor && (anchor.matches('a[href]') ? anchor : anchor.querySelector('a'));
+    const path = link?.getAttribute('href') || '';
     const match = path.match(/^(\/u\/\d+)?\/app\/?(?:\?.*)?$/);
     if (anchor?.parentElement && match) {
       attribute(navLink, 'href', `${match[1] || ''}/app?feature=agent`);
       if (navHost.parentElement !== anchor.parentElement || anchor.nextElementSibling !== navHost) anchor.parentElement.insertBefore(navHost, anchor.nextElementSibling);
     } else if (navHost.isConnected) navHost.remove();
     theme();
+  }
+  function newChatAnchor() {
+    const legacy = unique(NEW_CHAT_LEGACY);
+    if (legacy) return legacy;
+    // Conversation links look like `/app/<id>` and must never be treated as the
+    // new-chat entry, so require the exact `/app` (optionally account-scoped).
+    for (const scope of NEW_CHAT_SCOPES) {
+      const links = [...document.querySelectorAll(`${scope} a[href]`)]
+        .filter(node => shown(node) && NEW_CHAT_PATH.test(node.getAttribute('href') || ''));
+      if (links.length === 1) return links[0];
+    }
+    return null;
   }
   function refresh() {
     if (disposed || !host) return;

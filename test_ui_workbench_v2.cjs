@@ -121,7 +121,7 @@ async function navigate(h, pathname, search = '') {
 
 test('V2 idle has no repeated model/depth/approval buttons and is zero-height by CSS', async () => {
   const {h, host, root} = await setup();
-  assert.equal(h.api.version, '2.2.0');
+  assert.equal(h.api.version, '2.2.1');
   assert.equal(h.api.state, 'idle');
   assert.equal(host.getAttribute('data-state'), 'idle');
   assert.equal(root.querySelector('.slot').hidden, true);
@@ -232,6 +232,30 @@ test('New task retains account prefix and protects drafts; dispose cleans both n
   assert.equal(h.window.__geminiWorkbenchV1, undefined);
   assert.equal(h.clock.pendingIntervals, 0);
   assert.equal(h.document.observers.size, 0);
+});
+
+test('New task anchors on the 1.26 sidebar link when the data-test-id is gone', async () => {
+  const {h} = await setup(h => {
+    const nav = el(h, 'bard-sidenav');
+    nav.append(el(h, 'a', {attrs: {href: '/u/3/app', 'aria-label': 'New chat'}}));
+    // Conversation links share the prefix but must never be used as the anchor.
+    nav.append(el(h, 'a', {attrs: {href: '/u/3/app/deadbeef'}}));
+    h.document.documentElement.append(nav);
+  });
+  const link = h.document.querySelector('bard-sidenav a[href="/u/3/app"]');
+  const nav = h.document.querySelector('#gemini-new-task-v1');
+  assert.equal(link.nextElementSibling, nav);
+  assert.equal(nav.shadowRoot.querySelector('a').getAttribute('href'), '/u/3/app?feature=agent');
+  assert.equal(h.document.querySelector('[data-test-id="new-chat-button"]'), null);
+});
+
+test('New task stays hidden when the sidebar entry cannot be resolved', async () => {
+  const {h} = await setup(h => {
+    const nav = el(h, 'bard-sidenav');
+    nav.append(el(h, 'a', {attrs: {href: '/u/3/app/deadbeef'}}));
+    h.document.documentElement.append(nav);
+  });
+  assert.equal(h.document.querySelector('#gemini-new-task-v1'), null);
 });
 
 test('V2 styling follows tokens and does not fake unconnected quota', async () => {
