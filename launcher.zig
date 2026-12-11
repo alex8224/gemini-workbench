@@ -19,6 +19,9 @@ fn control(kind: c.DWORD) callconv(.c) c.BOOL {
 const Journal = struct {
     dir: []u8,
     log: []u8,
+    /// Resolved from the verified source; stays "unknown" until then so a
+    /// failed build detection is never reported as a supported version.
+    version: []const u8 = "unknown",
     fn init(home: []const u8) !Journal {
         const dir = try w.join(home, "state");
         try w.mkdir(dir);
@@ -65,7 +68,7 @@ const Journal = struct {
         var ft: c.FILETIME = undefined;
         c.GetSystemTimeAsFileTime(&ft);
         const ticks = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-        const record = try cdp.encode(.{ .schema = 1, .time_filetime = ticks, .engine = "zig", .version = "1.24.1", .event = event_name, .detail = detail });
+        const record = try cdp.encode(.{ .schema = 1, .time_filetime = ticks, .engine = "zig", .version = self.version, .event = event_name, .detail = detail });
         defer a.free(record);
         const lw = try w.wide(self.log);
         defer a.free(lw);
@@ -160,9 +163,12 @@ const Session = struct {
     }
 };
 fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool, tray: ?*gui.TrayContext) !void {
-    if (original) try adapter.identifyMode(source, true) else try adapter.identifyMode(source, try adapter.originalPatched(source));
-    try journal.event("source_verified", if (original) "1.24.1 x64; patched original mode" else "1.24.1 x64; verified source, isolated copy mode");
-    const destpath = try w.join(home, "app-1.24.1");
+    const build = try adapter.buildOf(source);
+    // Original-install patch/restore keeps its pinned 1.24.1 backup and marker.
+    if (original and !build.legacy_original) return error.OriginalOperationSupportedFor1241Only;
+    try adapter.identifyMode(source, if (original) true else try adapter.isPatched(source));
+    try journal.event("source_verified", if (original) "x64; patched original mode" else "x64; verified source, isolated copy mode");
+    const destpath = try adapter.destPath(home, build.version);
     defer a.free(destpath);
     if (check) {
         if (!original and try w.attrs(destpath) != null) try adapter.validate(source, destpath, "");
@@ -326,7 +332,7 @@ fn mainFallible() !void {
             if (i >= argc or explicit != null) return error.InvalidArguments;
             explicit = try w.utf8(std.mem.span(argv[i]));
         } else if (std.mem.eql(u8, arg, "--help")) {
-            const help_text = "Gemini Enhanced native Zig launcher (Win32 GUI Tray)\nNo terminal window needed; right-click the system tray icon to exit and unload.\nOptions: --check --prepare --source app-1.24.1 --verify-seconds N --patch-test\nOriginal: --patch-original, --original (separate profile), --original --default-profile, --restore-original, --original-test\n";
+            const help_text = "Gemini Enhanced native Zig launcher (Win32 GUI Tray)\nNo terminal window needed; right-click the system tray icon to exit and unload.\nOptions: --check --prepare --source app-1.24.1|app-1.26.0 --verify-seconds N --patch-test\nOriginal (1.24.1 only): --patch-original, --original (separate profile), --original --default-profile, --restore-original, --original-test\n";
             w.output(help_text);
             if (!has_console) gui.showMessage("Gemini Workbench V2", help_text, false);
             return;
@@ -341,10 +347,12 @@ fn mainFallible() !void {
     if (mutex == null) return error.InstanceGuardFailed;
     defer _ = c.CloseHandle(mutex);
     if (c.GetLastError() == c.ERROR_ALREADY_EXISTS) return error.LauncherAlreadyRunning;
-    const journal = try Journal.init(home);
+    var journal = try Journal.init(home);
     defer journal.deinit();
     const source = try adapter.sourceDir(root, explicit);
     defer a.free(source);
+    // Report the verified build; an unsupported/unknown source keeps "unknown".
+    journal.version = if (adapter.buildOf(source) catch null) |build| build.version else "unknown";
     const ctrl_installed = c.SetConsoleCtrlHandler(control, 1) != 0;
     defer if (ctrl_installed) {
         _ = c.SetConsoleCtrlHandler(control, 0);

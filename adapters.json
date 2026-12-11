@@ -11,6 +11,17 @@
         "Gemini.exe": "4c0d2cc68a57afa5c5bdf670b34d7c887e16d2f56714e7c2c8cf65284e52746d",
         "resources/app.asar": "99706fd8ecb90c13f5811a87004ee5487c48aca7b63ee01efbb5d19f1891bab3"
       }
+    },
+    "1.26.0": {
+      "arch": "x64",
+      "source": {
+        "Gemini.exe": "36cee4f0d4cab50dc93af069cb23ed73461d5a4a281e0baf101e6cce5042afa0",
+        "resources/app.asar": "a62db14547f56aa85d04ea68a3cf1635dcd312f784dac90769000a8543aabdce"
+      },
+      "patched": {
+        "Gemini.exe": "7b54ef1d24613bdcdd3cc7994dfa3ff4edda3d1d502aaefec74d77f5925ddfb9",
+        "resources/app.asar": "bce25bf1b66f5e03e2c05f2ea2f3fb5b9bcaeae30c4776133f9ddffbd223aa0b"
+      }
     }
   }
 }
