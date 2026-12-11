@@ -22,6 +22,7 @@
 !/test_run_auto_allow.py
 !/Build-Zig.cmd
 !/Start-Workbench-V2.cmd
+!/Start-1.26.0.cmd
 !/Start-Original-Workbench.cmd
 !/Start-Gemini-Enhanced.cmd
 !/Start-Original-Enhanced.cmd
