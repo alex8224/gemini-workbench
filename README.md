@@ -20,6 +20,8 @@ Windows Gemini 1.24.1 / 1.26.0 的本地增强源码。当前模块版本：审�
 
 每个版本只通过隔离副本增强：`prepare` 把安装目录复制到工作区的 `app-<version>`，再对副本打补丁（放行仅限 `--remote-debugging-port=9222` + 显式 `--remote-debugging-address=127.0.0.1` 的组合，其余调试与网络覆盖开关仍然拒绝），并用副本内 `Gemini.exe` 中固定的 asar 头摘要校验值同步改写。原始安装始终只读。
 
+Chromium 用户目录同样按版本隔离：隔离副本使用 `profile-<version>`，原版模式使用 `original-debug-profile`，`--default-profile` 则不传 `--user-data-dir`。不同客户端版本共用一份 profile 会让较新的 Chromium 迁移数据，旧版本随后可能要求重新登录甚至拒绝启动，因此不要手工合并这些目录。
+
 `--patch-original`、`--restore-original`、`--original`、`--original-test` 仍只支持 1.24.1：其备份目录 `original-backup-1.24.1`、事务标记与崩溃后混合状态恢复都是按该版本验证的，对 1.26.0 会直接返回 `OriginalOperationSupportedFor1241Only`，不会猜测或覆盖。
 
 新增版本时需同时提供：`adapters.json` 条目（`source`/`patched` 各两个文件哈希）、该版本的 `zig_adapter_<ver>.bin` 资源、`zig_adapter.zig` 中的锚点与替换文本，以及对应的单元测试。

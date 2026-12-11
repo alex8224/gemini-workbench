@@ -162,6 +162,14 @@ const Session = struct {
         } else a.free(state);
     }
 };
+/// Chromium user-data directory for one build. Two client versions must never
+/// share a profile: a newer Chromium would migrate the store and the older build
+/// could then refuse or silently reset the session. The original-install mode
+/// keeps its own directory, which is only reachable for 1.24.1.
+fn profileDir(home: []const u8, version_text: []const u8, original: bool) ![]u8 {
+    if (original) return w.join(home, "original-debug-profile");
+    return std.fmt.allocPrint(a, "{s}\\profile-{s}", .{ home, version_text });
+}
 fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool, tray: ?*gui.TrayContext) !void {
     const build = try adapter.buildOf(source);
     // Original-install patch/restore keeps its pinned 1.24.1 backup and marker.
@@ -198,7 +206,7 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
     address.sin_port = c.htons(19222);
     address.sin_addr.S_un.S_addr = 0x0100007f;
     if (c.bind(guard, @ptrCast(&address), @sizeOf(c.sockaddr_in)) != 0) return error.LoaderAlreadyRunning;
-    const profile_storage = if (default_profile) null else try w.join(home, if (original) "original-debug-profile" else "profile");
+    const profile_storage = if (default_profile) null else try profileDir(home, build.version, original);
     defer if (profile_storage) |p| a.free(p);
     const profile: ?[]const u8 = profile_storage;
     if (profile) |p| try w.mkdir(p);
@@ -217,7 +225,7 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
         }
         if (owner == null) return error.CdpStartTimeout;
     }
-    try journal.event("cdp_ready", if (default_profile) "127.0.0.1:9222; original executable; no user-data-dir override; real account session exposed locally" else "127.0.0.1:9222; executable, separate profile and startup arguments verified");
+    try journal.event("cdp_ready", if (default_profile) "127.0.0.1:9222; original executable; no user-data-dir override; real account session exposed locally" else "127.0.0.1:9222; executable, per-build profile and startup arguments verified");
     const http = try cdp.Http.init();
     defer http.deinit();
     var sessions: std.ArrayList(Session) = .empty;
@@ -417,6 +425,22 @@ fn mainFallible() !void {
     stopping.store(true, .release);
     thread.join();
     if (wctx.err) |err| return err;
+}
+test "each build gets its own profile directory" {
+    const legacy = try profileDir(".", "1.24.1", false);
+    defer a.free(legacy);
+    const next = try profileDir(".", "1.26.0", false);
+    defer a.free(next);
+    try std.testing.expectEqualStrings(".\\profile-1.24.1", legacy);
+    try std.testing.expectEqualStrings(".\\profile-1.26.0", next);
+    // Sharing one store across client versions lets the newer Chromium migrate
+    // it, so the two paths must never collapse to the same directory.
+    try std.testing.expect(!std.mem.eql(u8, legacy, next));
+    // Original-install mode keeps the existing directory and is 1.24.1-only.
+    const original = try profileDir(".", "1.24.1", true);
+    defer a.free(original);
+    try std.testing.expectEqualStrings(".\\original-debug-profile", original);
+    try std.testing.expect(!std.mem.eql(u8, original, legacy));
 }
 test {
     _ = @import("zig_win.zig");
