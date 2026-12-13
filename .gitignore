@@ -12,6 +12,7 @@
 !/zig_adapter.zig
 !/zig_adapter.bin
 !/zig_adapter_1_26_0.bin
+!/zig_adapter_1_27_4.bin
 !/zig_cdp.zig
 !/zig_win.zig
 !/zig_windows.h
