@@ -44,3 +44,6 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci-release.yml
+!/docs/
+!/docs/demo-part1.gif
+!/docs/demo-part2.gif
