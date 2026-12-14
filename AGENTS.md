@@ -14,9 +14,7 @@
   - `test_auto_allow.cjs`、`test_ui_workbench_v2.cjs`、`test_steer_queue.cjs`（Node `node:test`，无浏览器依赖）
   - `test_derive_adapter.py`（Python `unittest`）
   - `launcher.zig` 内联 `zig test`
-- **设计与说明文档**：
-  - `UI_DESIGN_V2.md` / `UI_DESIGN_V2.html`：V2 视觉与交互规范基准
-  - `UI_WORKBENCH.md`、`AUTO_ALLOW.md`、`DOM_FINDINGS.md`、`README.md`
+- **说明文档**：`README.md`（用户向介绍页）与本文件（协作与适配规范）。
 
 ---
 

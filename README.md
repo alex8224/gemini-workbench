@@ -52,7 +52,7 @@ flowchart LR
 - **不改原版**：所有补丁仅作用于隔离副本 `app-<version>`，官方原版目录始终只读。
 - **不混数据**：每个版本使用独立的 `profile-<version>`，不会跨版本覆盖或损坏登录状态。
 - **仅限本机回环**：仅放行 `--remote-debugging-port=9222` 与 `--remote-debugging-address=127.0.0.1` 的组合，其余调试与网络覆盖开关继续保持拦截。
-- **交互可信校验**：所有敏感交互均校验真实用户点击（`event.isTrusted`），不读取 Cookie/凭据，不伪造用量或状态数值。详细安全边界见 [`AUTO_ALLOW.md`](AUTO_ALLOW.md)。
+- **交互可信校验**：所有敏感交互均校验真实用户点击（`event.isTrusted`），不读取 Cookie/凭据，不伪造用量或状态数值。
 
 ---
 
@@ -64,7 +64,7 @@ flowchart LR
 - **注入模块**：`auto_allow.js`（`2.3.0`）、`ui_workbench_v2.js`（`2.2.1`）、`steer_queue.js`（`1.0.2`）
 - **原生启动器**：`launcher.zig`、`zig_adapter.zig`、`zig_cdp.zig`、`zig_gui.zig`、`zig_win.zig`
 - **版本适配资源**：`adapters.json`、`zig_adapter.bin`（1.24.1）、`zig_adapter_1_26_0.bin`（1.26.0）、`zig_adapter_1_27_4.bin`（1.27.4）
-- **设计/协作文档**：[`AGENTS.md`](AGENTS.md)（含新版本适配 SOP）、[`UI_WORKBENCH.md`](UI_WORKBENCH.md)、[`UI_DESIGN_V2.md`](UI_DESIGN_V2.md)、[`AUTO_ALLOW.md`](AUTO_ALLOW.md)
+- **协作文档**：[`AGENTS.md`](AGENTS.md)（含新版本适配 SOP）
 
 ### 本地构建（Windows + Zig 0.17.1）
 
