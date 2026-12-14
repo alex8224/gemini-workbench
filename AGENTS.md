@@ -80,7 +80,30 @@ Start-Process -FilePath "$PWD\Gemini-Workbench-V2.exe" -WorkingDirectory "$PWD"
 
 ---
 
-## 4. 环境与提交注意事项
+## 4. 新版本适配 SOP（新增 Gemini 客户端版本）
+
+当 `%LOCALAPPDATA%\Google\Gemini` 出现新版 `app-<ver>` 时，按以下顺序完成隔离副本适配（**严禁修改原始安装目录**）：
+
+1. **离线推导适配资产与哈希**
+   - 运行只读推导脚本：`python derive_adapter.py --source "$env:LOCALAPPDATA\Google\Gemini\app-<ver>" --write-bin`
+   - 脚本会自动解析 `GEMINI_BUILD_INFO.txt`、`resources/app.asar` 与 `Gemini.exe`，定位 `main.js` 中的 `remote-debugging-port` 守卫函数并生成仅放行 `--remote-debugging-port=9222` + `--remote-debugging-address=127.0.0.1` 的 `old`/`new` 锚点，同时完成后续条目的 `offset` 偏移平移与完整性校验，输出 `zig_adapter_<ver>.bin`、`adapters.json` 条目及 `zig_adapter.zig` 常量片段。
+   - 若新版压缩后的守卫函数形态变化导致正则未命中，脚本会打印 `"remote-debugging-port"` 上下文；人工/Agent 确认新函数写法后，通过 `--old-anchor` 与 `--new-anchor` 显式传入并核验仍只放行回环 9222。
+2. **更新清单、Zig 适配与白名单**
+   - 将脚本输出的哈希条目写入 `adapters.json`。
+   - 将 `fixture_<ver>`、`old_<ver>`、`new_<ver>` 与 `builds` 条目（`legacy_original = false`）加入 `zig_adapter.zig`，并补充对应版本的 3 组单元测试（`.bin` 布局与偏移平移、锚点唯一替换与 loopback 限制、`adapters.json` 哈希匹配）。
+   - 将新增的 `zig_adapter_<ver>.bin` 加入 `.gitignore` 顶层白名单，并同步更新 `README.md` 与 `AGENTS.md` 中的受支持版本说明。
+3. **前端注入脚本 DOM / 接口兼容性巡检**
+   - 编译并启动隔离副本后，核对 `auto_allow.js`、`ui_workbench_v2.js` 与 `steer_queue.js` 依赖的宿主特征是否变化：
+     - 侧栏 `New task` 锚点（1.24.1 为 `[data-test-id="new-chat-button"]`，1.26.0+ 为侧栏 `<a href="/app">`）
+     - 确认卡片按钮及多卡片并存 fail-closed 判定
+     - 侧栏 `remy-goal-status-badge .needs-input` 徽章类名
+     - 同源只读 `GET /usage` 的 SSR `getUsageInfo.pools` 字段结构
+4. **全量验证与热替换重启**
+   - 按第 3 节跑通 JS / Python / Zig 全套测试（含 `test_derive_adapter.py`），重新编译 `Gemini-Workbench-V2.exe` 并验证真实隔离副本启动。
+
+---
+
+## 5. 环境与提交注意事项
 
 - **本地 CDP 调试代理坑点**：本机环境变量可能带有全局代理（如 `127.0.0.1:7892`），通过脚本访问 `http://127.0.0.1:9222/json/list` 前务必清空 `HTTP_PROXY` / `HTTPS_PROXY` 或设置 `NO_PROXY=127.0.0.1,localhost`（PowerShell 使用 `Invoke-WebRequest -NoProxy`）。
 - **`.gitignore` 白名单机制**：本仓库使用 `/*` 全忽略 + `!白名单` 机制。**新增任何源码、测试或文档文件时，必须同步将其路径添加到 `.gitignore`**，否则无法被 `git add` 跟踪。

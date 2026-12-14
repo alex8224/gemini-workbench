@@ -39,3 +39,5 @@
 !/steer_queue.js
 !/test_steer_queue.cjs
 !/zig_gui.zig
+!/derive_adapter.py
+!/test_derive_adapter.py
