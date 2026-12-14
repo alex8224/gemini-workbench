@@ -1,0 +1,74 @@
+name: CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip requests websockets
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: "0.17.1"
+
+      - name: Run JavaScript tests
+        shell: pwsh
+        run: |
+          $env:NODE_OPTIONS = ""
+          node --test test_auto_allow.cjs test_ui_workbench.cjs test_ui_workbench_v2.cjs test_steer_queue.cjs
+
+      - name: Run Python tests
+        run: python -B -m unittest test_derive_adapter.py test_run_auto_allow.py -q
+
+      - name: Generate Windows API bindings and run Zig tests
+        shell: pwsh
+        run: |
+          zig translate-c zig_windows.h -lc | Out-File -Encoding utf8 zig_windows_api.zig
+          zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+
+      - name: Build Gemini-Workbench-V2.exe
+        shell: pwsh
+        run: |
+          zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll --subsystem windows -O ReleaseSafe '-femit-bin=Gemini-Workbench-V2.exe' --cache-dir .zig-cache --global-cache-dir .zig-global-cache
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gemini-Workbench-V2-win-x64
+          path: |
+            Gemini-Workbench-V2.exe
+            Start-Workbench-V2.cmd
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Gemini-Workbench-V2.exe
+            Start-Workbench-V2.cmd
+          generate_release_notes: true

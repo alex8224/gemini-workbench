@@ -41,3 +41,6 @@
 !/zig_gui.zig
 !/derive_adapter.py
 !/test_derive_adapter.py
+!/.github/
+!/.github/workflows/
+!/.github/workflows/ci-release.yml
