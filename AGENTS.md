@@ -11,13 +11,12 @@
   - `launcher.zig` + `zig_win.zig` + `zig_adapter.zig` + `zig_cdp.zig` + `zig_gui.zig`：原生 Zig 0.17.1 Win32 GUI 托盘 CDP 启动器，负责校验目标客户端、管理单实例锁、通过 CDP 注入脚本，并在 `auto` 模式下按需启用 `Emulation.setFocusEmulationEnabled` + `Page.setWebLifecycleState` 后台焦点保活（切回手动或退出时无痕关闭）。
   - 版本适配：`adapters.json` 按版本登记源文件与补丁后文件的 SHA-256；`zig_adapter.bin`（1.24.1）、`zig_adapter_1_26_0.bin`（1.26.0）与 `zig_adapter_1_27_4.bin`（1.27.4）分别固定该版本 asar 头的补丁结果。当前支持 1.24.1、1.26.0 与 1.27.4，默认选择版本号最高的受支持版本，可用 `--source app-<ver>` 显式指定。
 - **测试文件**：
-  - `test_auto_allow.cjs`、`test_ui_workbench.cjs`、`test_ui_workbench_v2.cjs`、`test_steer_queue.cjs`（Node `node:test`，无浏览器依赖）
-  - `test_run_auto_allow.py`（Python `unittest`）
+  - `test_auto_allow.cjs`、`test_ui_workbench_v2.cjs`、`test_steer_queue.cjs`（Node `node:test`，无浏览器依赖）
+  - `test_derive_adapter.py`（Python `unittest`）
   - `launcher.zig` 内联 `zig test`
 - **设计与说明文档**：
   - `UI_DESIGN_V2.md` / `UI_DESIGN_V2.html`：V2 视觉与交互规范基准
   - `UI_WORKBENCH.md`、`AUTO_ALLOW.md`、`DOM_FINDINGS.md`、`README.md`
-- **历史/辅助脚本**：`ui_workbench.js`（V1 历史）、`launcher.py` / `run_auto_allow.py`（旧版 Python 加载器，除非明确要求，不要破坏其兼容测试）。
 
 ---
 
@@ -53,10 +52,10 @@
 ```powershell
 # 1. 清空可能含无效路径的 NODE_OPTIONS 后运行 JS 测试
 $env:NODE_OPTIONS = ''
-node --test test_auto_allow.cjs test_ui_workbench.cjs test_ui_workbench_v2.cjs test_steer_queue.cjs
+node --test test_auto_allow.cjs test_ui_workbench_v2.cjs test_steer_queue.cjs
 
-# 2. Python 加载器测试
-python -B -m unittest discover -s . -p test_run_auto_allow.py -q
+# 2. Python 适配器推导测试
+python -B -m unittest test_derive_adapter.py -q
 
 # 3. Zig 单元测试
 zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache

@@ -4,10 +4,7 @@
 !/README.md
 !/adapters.json
 !/auto_allow.js
-!/ui_workbench.js
 !/ui_workbench_v2.js
-!/launcher.py
-!/run_auto_allow.py
 !/launcher.zig
 !/zig_adapter.zig
 !/zig_adapter.bin
@@ -17,19 +14,9 @@
 !/zig_win.zig
 !/zig_windows.h
 !/test_auto_allow.cjs
-!/test_ui_workbench.cjs
 !/test_ui_workbench_v2.cjs
-!/test_launcher.py
-!/test_run_auto_allow.py
 !/Build-Zig.cmd
 !/Start-Workbench-V2.cmd
-!/Start-1.26.0.cmd
-!/Start-Original-Workbench.cmd
-!/Start-Gemini-Enhanced.cmd
-!/Start-Original-Enhanced.cmd
-!/Start-Original-Isolated.cmd
-!/Patch-Original.cmd
-!/Restore-Original.cmd
 !/AUTO_ALLOW.md
 !/DOM_FINDINGS.md
 !/UI_WORKBENCH.md
@@ -47,3 +34,5 @@
 !/docs/
 !/docs/demo-part1.gif
 !/docs/demo-part2.gif
+
+!/test_ui_workbench.cjs

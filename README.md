@@ -84,8 +84,8 @@ zig build-exe launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 
 
 ```powershell
 $env:NODE_OPTIONS = ''
-node --test test_auto_allow.cjs test_ui_workbench.cjs test_ui_workbench_v2.cjs test_steer_queue.cjs
-python -B -m unittest test_derive_adapter.py test_run_auto_allow.py -q
+node --test test_auto_allow.cjs test_ui_workbench_v2.cjs test_steer_queue.cjs
+python -B -m unittest test_derive_adapter.py -q
 zig test launcher.zig -lc -lwinhttp -liphlpapi -lws2_32 -lshell32 -luser32 -lntdll -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-global-cache
 ```
 
