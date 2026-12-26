@@ -9,6 +9,7 @@ const manifest = @embedFile("adapters.json");
 const fixture = @embedFile("zig_adapter.bin");
 const fixture_1_26_0 = @embedFile("zig_adapter_1_26_0.bin");
 const fixture_1_27_4 = @embedFile("zig_adapter_1_27_4.bin");
+const fixture_1_29_3 = @embedFile("zig_adapter_1_29_3.bin");
 const old = "if(n&&ST.includes(n))return n";
 const new = "if(n&&ST.includes(n)&&!(n===\"remote-debugging-port\"&&t===\"--remote-debugging-port=9222\"&&e.includes(\"--remote-debugging-address=127.0.0.1\")))return n";
 // 1.26.0 renamed the module-local helpers (iB/J9/Y9) and swapped the minified
@@ -21,6 +22,10 @@ const new_1_26_0 = "function iB(t){if(!Array.isArray(t))return null;for(let e of
 // helpers again (s7/r7), so only the identifier text differs from 1.26.0.
 const old_1_27_4 = "function iB(t){if(!Array.isArray(t))return null;for(let e of t){let n=s7(e);if(n&&r7.includes(n))return n}return null}";
 const new_1_27_4 = "function iB(t){if(!Array.isArray(t))return null;for(let e of t){let n=s7(e);if(n&&r7.includes(n)&&!(n===\"remote-debugging-port\"&&e===\"--remote-debugging-port=9222\"&&t.includes(\"--remote-debugging-address=127.0.0.1\")))return n}return null}";
+// 1.29.3 keeps the same guard shape in src/main.js with renamed minified
+// helpers (t2/HJ/UJ), still allowing only the loopback 9222 pair.
+const old_1_29_3 = "function t2(t){if(!Array.isArray(t))return null;for(let e of t){let n=HJ(e);if(n&&UJ.includes(n))return n}return null}";
+const new_1_29_3 = "function t2(t){if(!Array.isArray(t))return null;for(let e of t){let n=HJ(e);if(n&&UJ.includes(n)&&!(n===\"remote-debugging-port\"&&e===\"--remote-debugging-port=9222\"&&t.includes(\"--remote-debugging-address=127.0.0.1\")))return n}return null}";
 const legacy_build = "1.24.1";
 /// Per-build patch metadata. `legacy_original` marks the only build whose
 /// backup/marker/mixed-state transaction is implemented and tested.
@@ -35,6 +40,7 @@ const builds = [_]Build{
     .{ .version = legacy_build, .fixture_res = fixture, .old = old, .new = new, .legacy_original = true },
     .{ .version = "1.26.0", .fixture_res = fixture_1_26_0, .old = old_1_26_0, .new = new_1_26_0, .legacy_original = false },
     .{ .version = "1.27.4", .fixture_res = fixture_1_27_4, .old = old_1_27_4, .new = new_1_27_4, .legacy_original = false },
+    .{ .version = "1.29.3", .fixture_res = fixture_1_29_3, .old = old_1_29_3, .new = new_1_29_3, .legacy_original = false },
 };
 /// Supported build chosen from the GEMINI_BUILD_INFO metadata. Never inferred
 /// from a directory basename: staging/backup folders carry no metadata.
@@ -673,8 +679,11 @@ test "build selection comes from metadata and rejects unknown builds" {
     if (buildFor("1.26.0")) |b| try std.testing.expect(!b.legacy_original);
     try std.testing.expect(buildFor("1.27.4") != null);
     if (buildFor("1.27.4")) |b| try std.testing.expect(!b.legacy_original);
+    try std.testing.expect(buildFor("1.29.3") != null);
+    if (buildFor("1.29.3")) |b| try std.testing.expect(!b.legacy_original);
     // Newest supported build still resolves, and unknown newer builds do not.
     try std.testing.expectError(error.UnsupportedBuild, buildVersion("1.28.0", "x64"));
+    try std.testing.expectError(error.UnsupportedBuild, buildVersion("1.30.0", "x64"));
     try std.testing.expectError(error.UnsupportedBuild, destPath(".", "9.9.9"));
     const dest = try destPath(".", "1.24.1");
     defer a.free(dest);
@@ -682,6 +691,9 @@ test "build selection comes from metadata and rejects unknown builds" {
     const dest_1274 = try destPath(".", "1.27.4");
     defer a.free(dest_1274);
     try std.testing.expectEqualStrings(".\\app-1.27.4", dest_1274);
+    const dest_1293 = try destPath(".", "1.29.3");
+    defer a.free(dest_1293);
+    try std.testing.expectEqualStrings(".\\app-1.29.3", dest_1293);
 }
 
 test "legacy 1.24.1 anchors keep their pinned shape" {
@@ -902,6 +914,69 @@ test "1.27.4 manifest hashes are pinned and distinct" {
     try std.testing.expectEqualStrings("63f4652246049f3760903bac98d56a8bf438435614e8c71c7142f51ccaa43179", patched_asar);
     // Patching must never reuse another build's hashes or resource.
     try std.testing.expect(!std.mem.eql(u8, fixture_1_27_4, fixture_1_26_0));
+    try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchedFor(build, "."));
+    try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchFor(build, ".", ".", false));
+}
+
+test "1.29.3 fixture layout matches the pinned asar header" {
+    const fx = fixture_1_29_3;
+    const base = u32at(fx, 0);
+    const offset = u32at(fx, 4);
+    const size = u32at(fx, 8);
+    const newbase = u32at(fx, 12);
+    try std.testing.expectEqual(@as(usize, fx.len), 16 + @as(usize, newbase));
+    try std.testing.expectEqual(base, 8 + u32at(fx[16..], 4));
+    try std.testing.expectEqual(@as(u32, 48419), base);
+    try std.testing.expectEqual(@as(u32, 21872), offset);
+    try std.testing.expectEqual(@as(u32, 785092), size);
+    const header = fx[16..][0..newbase];
+    const json_len = u32at(header, 12);
+    try std.testing.expectEqual(@as(u32, 48403), json_len);
+    try std.testing.expectEqual(@as(usize, 0), @as(usize, header.len) - 16 - @as(usize, json_len));
+    try std.testing.expect(std.mem.indexOf(u8, header, "\"main.js\":{\"size\":785212,\"offset\":\"21872\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, header, "\"hash\":\"8a7437a1469178e3bd1c17e3a340c40dab1820b4a539cfe18ad29e53975124b1\"") != null);
+    // Entries stored after src/main.js carry the shifted offset (+120).
+    try std.testing.expect(std.mem.indexOf(u8, header, "\"top_bar.html\":{\"size\":2426,\"offset\":\"1017316\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, header, "\"streamz_client_bundle.js\":{\"size\":80732,\"offset\":\"936584\"") != null);
+    try std.testing.expectEqualStrings("01169e6030c0fa9a52f7ea72314bc598c5d7938d40f4373bcb703983ed989055", &w.sha(header[16..][0..json_len]));
+    try std.testing.expectEqual(@as(usize, 120), new_1_29_3.len - old_1_29_3.len);
+    try std.testing.expectEqual(@as(u32, 785092) + 120, 785212);
+}
+
+test "1.29.3 anchors replace uniquely and stay loopback-only" {
+    try std.testing.expectEqual(@as(usize, 118), old_1_29_3.len);
+    try std.testing.expectEqual(@as(usize, 238), new_1_29_3.len);
+    try std.testing.expect(std.mem.indexOf(u8, new_1_29_3, "e===\"--remote-debugging-port=9222\"&&t.includes(\"--remote-debugging-address=127.0.0.1\")") != null);
+    // No other debugging or network-override switch is relaxed.
+    for ([_][]const u8{ "disable-web-security", "load-extension", "proxy-server", "host-rules", "no-sandbox", "bundled-web-dir" }) |bad| {
+        try std.testing.expect(std.mem.indexOf(u8, new_1_29_3, bad) == null);
+    }
+    const patched = try replaceUnique(old_1_29_3, old_1_29_3, new_1_29_3);
+    defer a.free(patched);
+    try std.testing.expectEqualStrings(new_1_29_3, patched);
+    try std.testing.expectError(error.PatchAnchorMissing, replaceUnique(patched, old_1_29_3, new_1_29_3));
+    // The 1.27.4 and 1.29.3 anchors must not be interchangeable.
+    try std.testing.expectError(error.PatchAnchorMissing, replaceUnique(old_1_29_3, old_1_27_4, new_1_27_4));
+}
+
+test "1.29.3 manifest hashes are pinned and distinct" {
+    const build = buildFor("1.29.3").?;
+    try std.testing.expect(!build.legacy_original);
+    try std.testing.expect(hasEntry(build.version));
+    const exe = try expectedFor(build, false, "Gemini.exe");
+    defer a.free(exe);
+    try std.testing.expectEqualStrings("2d33bfbadc4f09e93ee32a09cc8480890fde335889a78984986f598339d57e9d", exe);
+    const asar = try expectedFor(build, false, "resources/app.asar");
+    defer a.free(asar);
+    try std.testing.expectEqualStrings("0d97f88904b821ad0b771e0fd134541170806f697780d503d0c635f7982916a4", asar);
+    const patched_exe = try expectedFor(build, true, "Gemini.exe");
+    defer a.free(patched_exe);
+    try std.testing.expectEqualStrings("e3c2d414bcd478fcd033237d7b9e71341b4365c4a7bc7d78629f3808c861acac", patched_exe);
+    const patched_asar = try expectedFor(build, true, "resources/app.asar");
+    defer a.free(patched_asar);
+    try std.testing.expectEqualStrings("745930fdc1f2736c9f74e72dc6580c7c203805f2979d0434f9e7ebcf59df3bf7", patched_asar);
+    // Patching must never reuse another build's hashes or resource.
+    try std.testing.expect(!std.mem.eql(u8, fixture_1_29_3, fixture_1_27_4));
     try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchedFor(build, "."));
     try std.testing.expectError(error.OriginalOperationSupportedFor1241Only, originalPatchFor(build, ".", ".", false));
 }

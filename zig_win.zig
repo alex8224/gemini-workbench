@@ -407,6 +407,22 @@ pub fn listener(exe: []const u8, profile: ?[]const u8) !?u32 {
     }
     return owner;
 }
+/// Sets (or clears, when value is null) a variable in this process environment.
+/// Children created afterwards inherit it, so the launcher can hand an option to
+/// Gemini (for example GEMINI_ENABLE_LOCAL_FILE_SYSTEM) without touching any
+/// user-wide or machine-wide setting.
+pub fn setEnvVar(name: []const u8, value: ?[]const u8) !void {
+    const name_w = try wide(name);
+    defer a.free(name_w);
+    if (value) |v| {
+        const value_w = try wide(v);
+        defer a.free(value_w);
+        if (c.SetEnvironmentVariableW(name_w, value_w) == 0) return error.SetEnvironmentFailed;
+    } else {
+        if (c.SetEnvironmentVariableW(name_w, null) == 0) return error.SetEnvironmentFailed;
+    }
+}
+
 pub fn startCommand(exe: []const u8, profile: ?[]const u8) ![]u8 {
     return if (profile) |p|
         std.fmt.allocPrint(a, "\"{s}\" --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir=\"{s}\"", .{ exe, p })

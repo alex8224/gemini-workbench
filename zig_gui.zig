@@ -10,6 +10,7 @@ pub const WM_APP_TIP: c.UINT = c.WM_APP + 3;
 const IDM_STATUS: c.UINT_PTR = 1001;
 const IDM_OPEN_LOGS: c.UINT_PTR = 1002;
 const IDM_EXIT: c.UINT_PTR = 1003;
+const IDM_LOCAL_FS: c.UINT_PTR = 1004;
 
 const TRAY_UID: c.UINT = 1;
 const ATTACH_PARENT_PROCESS: c.DWORD = 0xFFFF_FFFF;
@@ -39,6 +40,11 @@ pub const TrayContext = struct {
     taskbar_created_msg: c.UINT = 0,
     status_buf: [128]u16 = std.mem.zeroes([128]u16),
     tip_lock: c.SRWLOCK = std.mem.zeroes(c.SRWLOCK),
+    /// Current value of the persisted local-folder option, shown as a checkmark.
+    local_fs: std.atomic.Value(bool) = .init(false),
+    /// Persists a toggle; returns false when the option could not be stored, in
+    /// which case the checkmark is left untouched.
+    local_fs_sink: ?*const fn (enable: bool) bool = null,
 
     pub fn init(stopping: *std.atomic.Value(bool), logs_dir: []const u8, icon_exe: ?[]const u8) !*TrayContext {
         const ctx = try a.create(TrayContext);
@@ -133,6 +139,10 @@ pub const TrayContext = struct {
         }
     }
 
+    pub fn setLocalFs(self: *TrayContext, enabled: bool) void {
+        self.local_fs.store(enabled, .release);
+    }
+
     fn fillNid(self: *TrayContext) c.NOTIFYICONDATAW {
         var nid = std.mem.zeroes(c.NOTIFYICONDATAW);
         nid.cbSize = @sizeOf(c.NOTIFYICONDATAW);
@@ -175,6 +185,9 @@ pub const TrayContext = struct {
         c.ReleaseSRWLockExclusive(&self.tip_lock);
 
         _ = c.AppendMenuW(menu, c.MF_STRING | c.MF_GRAYED, IDM_STATUS, &status_copy);
+        _ = c.AppendMenuW(menu, c.MF_SEPARATOR, 0, null);
+        const local_fs_flags: c.UINT = @bitCast(c.MF_STRING | if (self.local_fs.load(.acquire)) c.MF_CHECKED else @as(c_long, 0));
+        _ = c.AppendMenuW(menu, local_fs_flags, IDM_LOCAL_FS, std.unicode.utf8ToUtf16LeStringLiteral("本地文件夹功能 (重启 Gemini 生效)"));
         _ = c.AppendMenuW(menu, c.MF_SEPARATOR, 0, null);
         _ = c.AppendMenuW(menu, c.MF_STRING, IDM_OPEN_LOGS, std.unicode.utf8ToUtf16LeStringLiteral("打开日志目录 (state\\logs)"));
         _ = c.AppendMenuW(menu, c.MF_SEPARATOR, 0, null);
@@ -241,6 +254,14 @@ fn wndProc(hwnd: c.HWND, msg: c.UINT, wparam: c.WPARAM, lparam: c.LPARAM) callco
             const cmd_id: c.UINT_PTR = @intCast(wparam & 0xFFFF);
             if (cmd_id == IDM_OPEN_LOGS) {
                 ctx.openLogs();
+            } else if (cmd_id == IDM_LOCAL_FS) {
+                const want = !ctx.local_fs.load(.acquire);
+                if (ctx.local_fs_sink) |sink| {
+                    if (sink(want)) {
+                        ctx.setLocalFs(want);
+                        ctx.updateTip(if (want) "Gemini Workbench V2 · 本地文件夹已启用 (重启 Gemini)" else "Gemini Workbench V2 · 本地文件夹已关闭 (重启 Gemini)");
+                    }
+                }
             } else if (cmd_id == IDM_EXIT) {
                 ctx.updateTip("Gemini Workbench V2 · 正在卸载…");
                 ctx.stopping.store(true, .release);

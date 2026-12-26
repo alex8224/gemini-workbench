@@ -16,6 +16,7 @@
 !/zig_adapter.bin
 !/zig_adapter_1_26_0.bin
 !/zig_adapter_1_27_4.bin
+!/zig_adapter_1_29_3.bin
 !/Build-Zig.cmd
 !/Start-Workbench-V2.cmd
 !/derive_adapter.py

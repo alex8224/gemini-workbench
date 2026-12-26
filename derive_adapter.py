@@ -142,6 +142,52 @@ def verify_asar_bytes(asar_bytes: bytes) -> None:
                 raise ValueError(f"ASAR integrity mismatch for {name!r}: got {got}, want {integrity['hash']}")
 
 
+def lookup_asar_entry(header_json: dict[str, Any], rel_path: str) -> dict[str, Any] | None:
+    cleaned = rel_path.replace("\\", "/").lstrip("/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    parts = [p for p in cleaned.split("/") if p]
+    if not parts:
+        return None
+    node: Any = header_json
+    for part in parts:
+        files = node.get("files") if isinstance(node, dict) else None
+        if not isinstance(files, dict) or part not in files:
+            return None
+        node = files[part]
+    if not isinstance(node, dict) or "files" in node:
+        return None
+    return node
+
+
+def resolve_main_entry(
+    asar_raw: bytes, orig_base: int, header_json: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    candidates: list[str] = []
+    pkg_entry = lookup_asar_entry(header_json, "package.json")
+    if pkg_entry is not None and "offset" in pkg_entry and "size" in pkg_entry:
+        pkg_off = int(pkg_entry["offset"])
+        pkg_sz = int(pkg_entry["size"])
+        if orig_base + pkg_off + pkg_sz <= len(asar_raw):
+            try:
+                pkg_json = json.loads(
+                    asar_raw[orig_base + pkg_off : orig_base + pkg_off + pkg_sz].decode("utf-8")
+                )
+                main_field = pkg_json.get("main") if isinstance(pkg_json, dict) else None
+                if isinstance(main_field, str) and main_field.strip():
+                    candidates.append(main_field.strip())
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+    for fallback in ("main.js", "src/main.js"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+    for rel_path in candidates:
+        entry = lookup_asar_entry(header_json, rel_path)
+        if entry is not None:
+            return rel_path, entry
+    raise ValueError(f"ASAR header missing main entry (tried: {', '.join(candidates)})")
+
+
 def derive_for_source(
     source_dir: Path,
     old_anchor_override: bytes | None = None,
@@ -160,15 +206,11 @@ def derive_for_source(
     asar_raw = asar_path.read_bytes()
 
     orig_base, orig_json_len, header_json = parse_asar_header(asar_raw)
-    files = header_json.get("files")
-    if not isinstance(files, dict) or "main.js" not in files:
-        raise ValueError("ASAR header missing top-level 'main.js' entry")
-
-    main_entry = files["main.js"]
+    main_path, main_entry = resolve_main_entry(asar_raw, orig_base, header_json)
     orig_offset = int(main_entry["offset"])
     orig_size = int(main_entry["size"])
     if orig_base + orig_offset + orig_size > len(asar_raw):
-        raise ValueError("main.js slice out of bounds in source app.asar")
+        raise ValueError(f"{main_path} slice out of bounds in source app.asar")
 
     main_bytes = asar_raw[orig_base + orig_offset : orig_base + orig_offset + orig_size]
     if old_anchor_override is not None and new_anchor_override is not None:
@@ -176,10 +218,10 @@ def derive_for_source(
     else:
         old_anchor, new_anchor = find_guard_anchor(main_bytes)
 
-    patched_main = replace_unique(main_bytes, old_anchor, new_anchor, "main.js")
+    patched_main = replace_unique(main_bytes, old_anchor, new_anchor, main_path)
     delta = len(patched_main) - orig_size
 
-    # Update main.js entry
+    # Update main entry
     main_entry["size"] = len(patched_main)
     integrity = main_entry.get("integrity")
     if isinstance(integrity, dict):
@@ -190,10 +232,10 @@ def derive_for_source(
             for i in range(0, len(patched_main), block_size)
         ]
 
-    # Shift offsets for every entry located after main.js
+    # Shift offsets for every entry located after the main module
     end_of_orig_main = orig_offset + orig_size
-    for name, entry in iter_file_entries(header_json):
-        if name == "main.js" and entry is main_entry:
+    for _, entry in iter_file_entries(header_json):
+        if entry is main_entry:
             continue
         if "offset" in entry:
             entry_offset = int(entry["offset"])
@@ -224,6 +266,7 @@ def derive_for_source(
     return {
         "version": version,
         "arch": arch,
+        "main_path": main_path,
         "old_anchor": old_anchor.decode("utf-8"),
         "new_anchor": new_anchor.decode("utf-8"),
         "delta": delta,
@@ -287,9 +330,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     print("\n=== fixture summary ===")
     print(
-        f"base={result['new_base']} offset={result['orig_offset']} "
+        f"main={result['main_path']} base={result['new_base']} offset={result['orig_offset']} "
         f"size={result['orig_size']} -> {result['new_size']} (delta=+{result['delta']}) "
-        f"json_len={result['new_json_len']} header_sha={result['new_header_sha']}"
+        f"json_len={result['new_json_len']} header_sha={result['new_header_sha']} "
+        f"main_hash={result['main_hash']}"
     )
     return 0
 

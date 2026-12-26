@@ -8,8 +8,8 @@
   - `auto_allow.js`（当前 `2.3.0`）：输入框右下角内联审批滑块开关（`手动确认` / `自动允许`）与二级「跨会话」瞬切审批开关，仅在用户真实可信点击时启用并持久化到 `localStorage`；支持监听侧栏 `remy-goal-status-badge .needs-input` 自动瞬切审批并切回（含草稿/输入保护与防死循环冷却），暴露只读 `tick()` 供启动器后台唤醒。
   - `ui_workbench_v2.js`（当前 `2.2.1`）：V2 零冗余工作台（侧栏 `New task`、输入框上方按需动态胶囊、左下角用量微环与详情浮层）；`New task` 锚点同时兼容 1.24.1 的 `[data-test-id="new-chat-button"]` 与 1.26.0 的侧栏 `<a href="/app">`。
   - `steer_queue.js`（当前 `1.0.2`）：FIFO 追问与打断引导队列（Follow-up / Interrupt Steer Queue）。
-  - `launcher.zig` + `zig_win.zig` + `zig_adapter.zig` + `zig_cdp.zig` + `zig_gui.zig`：原生 Zig 0.17.1 Win32 GUI 托盘 CDP 启动器，负责校验目标客户端、管理单实例锁、通过 CDP 注入脚本，并在 `auto` 模式下按需启用 `Emulation.setFocusEmulationEnabled` + `Page.setWebLifecycleState` 后台焦点保活（切回手动或退出时无痕关闭）。
-  - 版本适配：`adapters.json` 按版本登记源文件与补丁后文件的 SHA-256；`zig_adapter.bin`（1.24.1）、`zig_adapter_1_26_0.bin`（1.26.0）与 `zig_adapter_1_27_4.bin`（1.27.4）分别固定该版本 asar 头的补丁结果。当前支持 1.24.1、1.26.0 与 1.27.4，默认选择版本号最高的受支持版本，可用 `--source app-<ver>` 显式指定。
+  - `launcher.zig` + `zig_win.zig` + `zig_adapter.zig` + `zig_cdp.zig` + `zig_gui.zig`：原生 Zig 0.17.1 Win32 GUI 托盘 CDP 启动器，负责校验目标客户端、管理单实例锁、通过 CDP 注入脚本，并在 `auto` 模式下按需启用 `Emulation.setFocusEmulationEnabled` + `Page.setWebLifecycleState` 后台焦点保活（切回手动或退出时无痕关闭）。启动器还持有 `state/options.json` 中的本地文件夹选项（默认关闭），由托盘菜单或 `--local-fs` / `--no-local-fs` 切换，并在启动 Gemini 前以 `GEMINI_ENABLE_LOCAL_FILE_SYSTEM=true|false` 写入子进程环境（Gemini 1.27.4+ 的 `ENABLE_LOCAL_FILE_SYSTEM` 门控）；该变量只在本进程设置，不写系统环境变量。
+  - 版本适配：`adapters.json` 按版本登记源文件与补丁后文件的 SHA-256；`zig_adapter.bin`（1.24.1）、`zig_adapter_1_26_0.bin`（1.26.0）、`zig_adapter_1_27_4.bin`（1.27.4）与 `zig_adapter_1_29_3.bin`（1.29.3）分别固定该版本 asar 头的补丁结果。当前支持 1.24.1、1.26.0、1.27.4 与 1.29.3，默认选择版本号最高的受支持版本，可用 `--source app-<ver>` 显式指定。
 - **测试文件**：
   - `test_auto_allow.cjs`、`test_ui_workbench_v2.cjs`、`test_steer_queue.cjs`（Node `node:test`，无浏览器依赖）
   - `test_derive_adapter.py`（Python `unittest`）

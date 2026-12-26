@@ -2,7 +2,7 @@
 
 **Windows 版 Gemini 桌面客户端的无侵入式效率增强启动器**——让你在后台挂机跑长任务、排队连发追问、随时掌握额度余量，同时**完全不修改官方原版程序**。
 
-- 支持官方客户端版本：`1.24.1` / `1.26.0` / `1.27.4`（`x64`）
+- 支持官方客户端版本：`1.24.1` / `1.26.0` / `1.27.4` / `1.29.3`（`x64`）
 - 仓库仅包含增强源码与适配索引，不包含任何官方应用文件或个人数据
 
 ---
@@ -37,6 +37,7 @@
 3. **使用**：
    - 默认处于**手动确认**模式，需要挂机时手动拨动输入框右下角的**自动允许**滑块（开启后可按需打开二级「跨会话」开关）。
    - 左下角**用量微环**自动同源只读拉取额度信息；侧栏提供 `New task` 快捷入口。
+   - 需要 Gemini 1.27.4+ 的**本地文件夹（Connected folders）**功能时，右键托盘图标勾选「本地文件夹功能」，或启动时加 `--local-fs`（关闭用 `--no-local-fs`）。该开关写入 `state/options.json`，下次启动 Gemini 时以 `GEMINI_ENABLE_LOCAL_FILE_SYSTEM` 传入，不影响系统环境变量。
 
 ---
 
@@ -63,7 +64,7 @@ flowchart LR
 
 - **注入模块**：`auto_allow.js`（`2.3.0`）、`ui_workbench_v2.js`（`2.2.1`）、`steer_queue.js`（`1.0.2`）
 - **原生启动器**：`launcher.zig`、`zig_adapter.zig`、`zig_cdp.zig`、`zig_gui.zig`、`zig_win.zig`
-- **版本适配资源**：`adapters.json`、`zig_adapter.bin`（1.24.1）、`zig_adapter_1_26_0.bin`（1.26.0）、`zig_adapter_1_27_4.bin`（1.27.4）
+- **版本适配资源**：`adapters.json`、`zig_adapter.bin`（1.24.1）、`zig_adapter_1_26_0.bin`（1.26.0）、`zig_adapter_1_27_4.bin`（1.27.4）、`zig_adapter_1_29_3.bin`（1.29.3）
 - **协作文档**：[`AGENTS.md`](AGENTS.md)（含新版本适配 SOP）
 
 ### 本地构建（Windows + Zig 0.17.1）

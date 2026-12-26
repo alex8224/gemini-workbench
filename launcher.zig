@@ -9,6 +9,61 @@ const script = @embedFile("auto_allow.js") ++ "\n;\n" ++ @embedFile("ui_workbenc
 const dispose_script = "window.__geminiSteerQueueV1?.dispose?.();window.__geminiWorkbenchV1?.dispose?.();window.__geminiAutoAllowV1?.dispose?.();";
 var stopping: std.atomic.Value(bool) = .init(false);
 var has_console: bool = false;
+/// Gemini 1.27.4+ reads this variable in its main process (`Ln()` in app.asar)
+/// as the ENABLE_LOCAL_FILE_SYSTEM flag, which unlocks connected local folders.
+/// The launcher owns the value so the feature can be switched per launch
+/// instead of through a user-wide environment variable.
+const local_fs_env = "GEMINI_ENABLE_LOCAL_FILE_SYSTEM";
+/// Serialises journal writes: the worker thread polls while the tray thread may
+/// record an option change. `Journal` is copied by value, so the lock is global.
+var journal_lock: c.SRWLOCK = std.mem.zeroes(c.SRWLOCK);
+/// State directory and journal of the running instance, published so the tray
+/// callback can persist a toggle without a pointer plumbed through the GUI.
+var options_state_dir: []const u8 = "";
+var journal_sink: ?*Journal = null;
+/// Launcher options persisted in state/options.json so a tray toggle survives
+/// restarts. Unreadable, empty or foreign files fall back to the defaults.
+const Options = struct {
+    local_fs: bool = false,
+
+    fn encode(self: Options) ![]u8 {
+        return std.fmt.allocPrint(a, "{{\"schema\":1,\"local_file_system\":{s}}}\n", .{if (self.local_fs) "true" else "false"});
+    }
+    fn parse(text: []const u8) Options {
+        const Stored = struct { local_file_system: bool = false };
+        const parsed = std.json.parseFromSlice(Stored, a, text, .{ .ignore_unknown_fields = true }) catch return .{};
+        defer parsed.deinit();
+        return .{ .local_fs = parsed.value.local_file_system };
+    }
+    fn load(state_dir: []const u8) Options {
+        const path = w.join(state_dir, "options.json") catch return .{};
+        defer a.free(path);
+        const text = w.read(path, 4096) catch return .{};
+        defer a.free(text);
+        return parse(text);
+    }
+    fn save(state_dir: []const u8, self: Options) !void {
+        const path = try w.join(state_dir, "options.json");
+        defer a.free(path);
+        const temp = try w.join(state_dir, "options.json.tmp");
+        defer a.free(temp);
+        const body = try self.encode();
+        defer a.free(body);
+        try w.write(temp, body);
+        try w.move(temp, path, true);
+    }
+};
+/// Persists a tray toggle. The value reaches Gemini on its next launch, because
+/// the flag is read once from the environment of the freshly created process.
+fn persistLocalFs(enabled: bool) bool {
+    if (options_state_dir.len == 0) return false;
+    Options.save(options_state_dir, .{ .local_fs = enabled }) catch return false;
+    if (journal_sink) |j| {
+        const detail = if (enabled) "enabled from tray; takes effect on the next Gemini launch" else "disabled from tray; takes effect on the next Gemini launch";
+        j.event("local_file_system", detail) catch {};
+    }
+    return true;
+}
 fn control(kind: c.DWORD) callconv(.c) c.BOOL {
     if (kind == c.CTRL_C_EVENT or kind == c.CTRL_BREAK_EVENT or kind == c.CTRL_CLOSE_EVENT) {
         stopping.store(true, .release);
@@ -65,6 +120,8 @@ const Journal = struct {
         a.free(self.log);
     }
     fn event(self: Journal, event_name: []const u8, detail: []const u8) !void {
+        c.AcquireSRWLockExclusive(&journal_lock);
+        defer c.ReleaseSRWLockExclusive(&journal_lock);
         var ft: c.FILETIME = undefined;
         c.GetSystemTimeAsFileTime(&ft);
         const ticks = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
@@ -177,7 +234,7 @@ fn ensureProfileDir(path: []const u8) !bool {
     try w.mkdir(path);
     return true;
 }
-fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool, tray: ?*gui.TrayContext) !void {
+fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, patch_test: bool, seconds: u64, journal: Journal, original: bool, default_profile: bool, tray: ?*gui.TrayContext, local_fs: bool) !void {
     const build = try adapter.buildOf(source);
     // Original-install patch/restore keeps its pinned 1.24.1 backup and marker.
     if (original and !build.legacy_original) return error.OriginalOperationSupportedFor1241Only;
@@ -223,6 +280,12 @@ fn run(home: []const u8, source: []const u8, check: bool, prepare_only: bool, pa
     if (owner == null) {
         // Do not forward the CDP arguments into an existing single-instance app.
         try w.ensureStopped(exe);
+        // Gemini reads the flag from its own environment at startup, so it must
+        // be set before the child exists; a running instance keeps the value it
+        // was started with. "false" is written explicitly so the option also
+        // wins over a user-wide variable of the same name.
+        try w.setEnvVar(local_fs_env, if (local_fs) "true" else "false");
+        try journal.event("local_file_system", if (local_fs) "GEMINI_ENABLE_LOCAL_FILE_SYSTEM=true; connected folders unlocked for this launch" else "GEMINI_ENABLE_LOCAL_FILE_SYSTEM=false; connected folders stay hidden");
         try w.start(exe, profile);
         for (0..20) |_| {
             if (stopping.load(.acquire)) return;
@@ -331,6 +394,7 @@ fn mainFallible() !void {
     var seconds: u64 = 0;
     var explicit: ?[]u8 = null;
     defer if (explicit) |s| a.free(s);
+    var local_fs_flag: ?bool = null;
     var i: usize = 1;
     while (i < argc) : (i += 1) {
         const arg = try w.utf8(std.mem.span(argv[i]));
@@ -346,8 +410,12 @@ fn mainFallible() !void {
             i += 1;
             if (i >= argc or explicit != null) return error.InvalidArguments;
             explicit = try w.utf8(std.mem.span(argv[i]));
+        } else if (std.mem.eql(u8, arg, "--local-fs")) {
+            local_fs_flag = true;
+        } else if (std.mem.eql(u8, arg, "--no-local-fs")) {
+            local_fs_flag = false;
         } else if (std.mem.eql(u8, arg, "--help")) {
-            const help_text = "Gemini Enhanced native Zig launcher (Win32 GUI Tray)\nNo terminal window needed; right-click the system tray icon to exit and unload.\nOptions: --check --prepare --source app-1.24.1|app-1.26.0 --verify-seconds N --patch-test\nOriginal (1.24.1 only): --patch-original, --original (separate profile), --original --default-profile, --restore-original, --original-test\n";
+            const help_text = "Gemini Enhanced native Zig launcher (Win32 GUI Tray)\nNo terminal window needed; right-click the system tray icon to exit and unload.\nOptions: --check --prepare --source app-1.24.1|app-1.26.0|app-1.27.4|app-1.29.3 --verify-seconds N --patch-test\nLocal folders (Gemini 1.27.4+): --local-fs / --no-local-fs persist the GEMINI_ENABLE_LOCAL_FILE_SYSTEM option; the tray menu toggles it too and it applies on the next Gemini launch.\nOriginal (1.24.1 only): --patch-original, --original (separate profile), --original --default-profile, --restore-original, --original-test\n";
             w.output(help_text);
             if (!has_console) gui.showMessage("Gemini Workbench V2", help_text, false);
             return;
@@ -364,6 +432,16 @@ fn mainFallible() !void {
     if (c.GetLastError() == c.ERROR_ALREADY_EXISTS) return error.LauncherAlreadyRunning;
     var journal = try Journal.init(home);
     defer journal.deinit();
+    options_state_dir = journal.dir;
+    journal_sink = &journal;
+    var options = Options.load(journal.dir);
+    if (local_fs_flag) |want| {
+        if (options.local_fs != want) {
+            options.local_fs = want;
+            try Options.save(journal.dir, options);
+            try journal.event("local_file_system", if (want) "enabled by --local-fs; takes effect on the next Gemini launch" else "disabled by --no-local-fs; takes effect on the next Gemini launch");
+        }
+    }
     const source = try adapter.sourceDir(root, explicit);
     defer a.free(source);
     // Report the verified build; an unsupported/unknown source keeps "unknown".
@@ -387,7 +465,7 @@ fn mainFallible() !void {
         return;
     }
     if (check or prepare_only or patch_test) {
-        run(home, source, check, prepare_only, patch_test, seconds, journal, original, default_profile, null) catch |err| {
+        run(home, source, check, prepare_only, patch_test, seconds, journal, original, default_profile, null, options.local_fs) catch |err| {
             journal.event("failed", @errorName(err)) catch {};
             return err;
         };
@@ -399,6 +477,8 @@ fn mainFallible() !void {
     defer a.free(icon_exe);
     const tray = try gui.TrayContext.init(&stopping, logs_dir, icon_exe);
     defer tray.deinit();
+    tray.setLocalFs(options.local_fs);
+    tray.local_fs_sink = persistLocalFs;
 
     const WorkerCtx = struct {
         home: []const u8,
@@ -407,12 +487,13 @@ fn mainFallible() !void {
         journal: Journal,
         original: bool,
         default_profile: bool,
+        local_fs: bool,
         tray: *gui.TrayContext,
         err: ?anyerror = null,
 
         fn entry(ctx: *@This()) void {
             defer ctx.tray.notifyWorkerDone();
-            run(ctx.home, ctx.source, false, false, false, ctx.seconds, ctx.journal, ctx.original, ctx.default_profile, ctx.tray) catch |err| {
+            run(ctx.home, ctx.source, false, false, false, ctx.seconds, ctx.journal, ctx.original, ctx.default_profile, ctx.tray, ctx.local_fs) catch |err| {
                 ctx.journal.event("failed", @errorName(err)) catch {};
                 ctx.err = err;
             };
@@ -425,6 +506,7 @@ fn mainFallible() !void {
         .journal = journal,
         .original = original,
         .default_profile = default_profile,
+        .local_fs = options.local_fs,
         .tray = tray,
     };
     const thread = try std.Thread.spawn(.{}, WorkerCtx.entry, .{&wctx});
@@ -480,6 +562,68 @@ test "profile directory is created once and reused without data loss" {
     try std.testing.expect(try ensureProfileDir(other));
     try std.testing.expect((w.attrs(marker) catch null) != null);
     try std.testing.expect(!try ensureProfileDir(other));
+}
+test "local folder option round-trips and never turns itself on" {
+    const off = try (Options{}).encode();
+    defer a.free(off);
+    try std.testing.expect(std.mem.indexOf(u8, off, "\"local_file_system\":false") != null);
+    try std.testing.expect(!Options.parse(off).local_fs);
+    const on = try (Options{ .local_fs = true }).encode();
+    defer a.free(on);
+    try std.testing.expect(Options.parse(on).local_fs);
+    // A missing, empty, truncated or foreign file must fall back to "off":
+    // enabling connected folders is always an explicit user decision.
+    try std.testing.expect(!Options.parse("").local_fs);
+    try std.testing.expect(!Options.parse("{\"schema\":1}").local_fs);
+    try std.testing.expect(!Options.parse("{\"local_file_system\":").local_fs);
+    try std.testing.expect(!Options.parse("{\"local_file_system\":\"yes\"}").local_fs);
+    // Keys written by a newer launcher are ignored instead of failing the load.
+    try std.testing.expect(Options.parse("{\"schema\":1,\"local_file_system\":true,\"future\":1}").local_fs);
+}
+test "local folder option is stored in state/options.json" {
+    var cwd_buf: [4096]u16 = undefined;
+    const cwd_len = c.GetCurrentDirectoryW(cwd_buf.len, &cwd_buf);
+    if (cwd_len == 0 or cwd_len >= cwd_buf.len) return error.CurrentDirectoryFailed;
+    const cwd = try w.utf8(cwd_buf[0..cwd_len]);
+    defer a.free(cwd);
+    const home = try std.fmt.allocPrint(a, "{s}\\.zig-test-options-{d}", .{ cwd, c.GetCurrentProcessId() });
+    defer a.free(home);
+    defer if ((w.attrs(home) catch null) != null) {
+        w.removeTree(home) catch {};
+    };
+    try w.mkdir(home);
+    // No file yet: the feature stays off.
+    try std.testing.expect(!Options.load(home).local_fs);
+    try Options.save(home, .{ .local_fs = true });
+    try std.testing.expect(Options.load(home).local_fs);
+    // The tray toggle must be able to switch it back off.
+    try Options.save(home, .{ .local_fs = false });
+    try std.testing.expect(!Options.load(home).local_fs);
+    // Only the option file is written; no temporary file is left behind.
+    const temp = try w.join(home, "options.json.tmp");
+    defer a.free(temp);
+    try std.testing.expect((w.attrs(temp) catch null) == null);
+}
+test "local folder option is handed to Gemini through its environment" {
+    try w.setEnvVar(local_fs_env, "true");
+    var buf: [16]u16 = undefined;
+    const name_w = try w.wide(local_fs_env);
+    defer a.free(name_w);
+    const n = c.GetEnvironmentVariableW(name_w, &buf, @intCast(buf.len));
+    try std.testing.expect(n == 4);
+    const value = try w.utf8(buf[0..n]);
+    defer a.free(value);
+    try std.testing.expectEqualStrings("true", value);
+    // Switching the option off must override the value instead of deleting it,
+    // so a user-wide variable of the same name cannot silently win.
+    try w.setEnvVar(local_fs_env, "false");
+    const m = c.GetEnvironmentVariableW(name_w, &buf, @intCast(buf.len));
+    try std.testing.expect(m == 5);
+    const off = try w.utf8(buf[0..m]);
+    defer a.free(off);
+    try std.testing.expectEqualStrings("false", off);
+    try w.setEnvVar(local_fs_env, null);
+    try std.testing.expect(c.GetEnvironmentVariableW(name_w, &buf, @intCast(buf.len)) == 0);
 }
 test {
     _ = @import("zig_win.zig");
